@@ -187,6 +187,15 @@ static String dayName(const char *iso) {          // "2026-11-28" -> "Saturday"
   return d[t.tm_wday % 7];
 }
 
+String personaType(JsonObject p);
+JsonObject activePersona();
+
+static const char *compass(int deg) {
+  static const char *const d[] = {"north","north-northeast","northeast","east-northeast","east","east-southeast","southeast",
+    "south-southeast","south","south-southwest","southwest","west-southwest","west","west-northwest","northwest","north-northwest"};
+  return d[((deg % 360) * 16 + 180) / 360 % 16];
+}
+
 // when: now | today | tomorrow | week. place: optional other city.
 String getWeather(const String &when, const String &placeQuery) {
   WeatherPlace p = placeQuery.length() ? geocode(placeQuery) : homePlace();
@@ -196,7 +205,8 @@ String getWeather(const String &when, const String &placeQuery) {
   bool F = weatherUnits() != "C";
   char ll[48]; snprintf(ll, sizeof ll, "latitude=%.4f&longitude=%.4f", p.lat, p.lon);
   String url = String("http://api.open-meteo.com/v1/forecast?") + ll +
-    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_gusts_10m,precipitation"
+    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_gusts_10m,precipitation,"
+    "wind_direction_10m,pressure_msl,cloud_cover,dew_point_2m,visibility"
     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max"
     "&timezone=auto&forecast_days=7" +
     (F ? "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch" : "&wind_speed_unit=kmh");
@@ -221,6 +231,19 @@ String getWeather(const String &when, const String &placeQuery) {
     for (int i = 0; i < 7 && !d["time"][i].isNull(); i++) out += day(i, true) + ". ";
   } else if (when == "tomorrow") {
     out += "Tomorrow (" + dayName(d["time"][1] | "") + "): " + day(1, false) + ".";
+  } else if (personaType(activePersona()) == "pilot") {
+    // Pilot briefing: wind in knots from a heading, altimeter, visibility, dewpoint (like an ATIS)
+    float kmh = F ? (c["wind_speed_10m"] | 0.0) * 1.609f : (c["wind_speed_10m"] | 0.0);
+    float gkmh = F ? (c["wind_gusts_10m"] | 0.0) * 1.609f : (c["wind_gusts_10m"] | 0.0);
+    int dir = c["wind_direction_10m"] | 0;
+    float vis = (c["visibility"] | 0.0) / 1609.f;     // metres -> statute miles
+    char alt[16]; snprintf(alt, sizeof alt, "%.2f", (c["pressure_msl"] | 1013.0) * 0.02953f);
+    out += "Current conditions, give them like an ATIS or a pilot weather briefing: wind " + String(dir) + " degrees (from the " +
+           compass(dir) + ") at " + String(lround(kmh / 1.852f)) + " knots, gusting " + String(lround(gkmh / 1.852f)) +
+           ", visibility " + String(vis >= 10 ? 10 : lround(vis)) + (vis >= 10 ? " plus" : "") + " statute miles, " +
+           wmoText(c["weather_code"] | -1) + ", cloud cover " + String(c["cloud_cover"] | 0) + "%, temperature " +
+           String(lround(c["temperature_2m"] | 0.0)) + ", dewpoint " + String(lround(c["dew_point_2m"] | 0.0)) +
+           ", altimeter " + alt + " inches. Today: " + day(0, false) + ", sunset " + clock12(d["sunset"][0] | "") + ".";
   } else {
     out += "Right now: " + String(lround(c["temperature_2m"] | 0.0)) + " degrees, feels like " +
            String(lround(c["apparent_temperature"] | 0.0)) + ", " + wmoText(c["weather_code"] | -1) +

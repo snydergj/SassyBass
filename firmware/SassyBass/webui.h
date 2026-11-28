@@ -48,27 +48,25 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
 .hint{color:var(--mute);font-size:.8em;margin-top:4px}
 #toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--acc);color:#062b14;padding:10px 16px;border-radius:9px;font-weight:600;display:none}
 .tab{display:none}.tab.on{display:block}
+.seg{display:flex;gap:6px;margin:12px 0 0}.seg button{flex:1;background:var(--card);border:1px solid var(--line);color:var(--mute);padding:10px;border-radius:10px;font-size:.95em;cursor:pointer}
+.seg button.on{background:var(--acc);color:#062b14;font-weight:700;border-color:var(--acc)}
 </style></head><body>
 <header><h1>&#x1F41F; SassyBass</h1><div id="status"></div></header>
-<nav><button data-t="persona" class="on">Persona</button><button data-t="memory">Memory</button><button data-t="billy">Billy</button><button data-t="logs">Logs</button></nav>
+<nav><button data-t="persona" class="on">Personas</button><button data-t="memory">Memory</button><button data-t="billy">Billy</button><button data-t="logs">Logs</button></nav>
 <main>
 <section id="persona" class="tab on">
+ <div class="seg"><button data-g="fish" class="on">&#x1F41F; Fish</button><button data-g="pilot">&#x2708;&#xFE0F; Pilots</button><button data-g="assistant">&#x1F4AC; Assistants</button></div>
  <div class="card"><div class="row"><select id="psel"></select></div>
   <div class="row" style="margin-top:8px"><button class="b" id="mkactive">Use this persona</button><button class="s" id="pnew">New</button><button class="s" id="pdup">Duplicate</button><button class="d" id="pdel">Delete</button></div>
   <div class="hint">Changes apply at Billy's next chat (or right away if he's chatting).</div></div>
  <div class="card"><h2>Identity</h2>
   <label>Name</label><input id="pname">
-  <label>Type</label><select id="ptype"><option value="fish">Fish character (thinks he's a talking fish)</option><option value="assistant">Regular assistant (normal chatbot)</option></select>
   <label>Voice</label><select id="pvoice"></select>
   <div class="hint">Listen to every voice in Google AI Studio's Stream page.</div>
   <label>Voice, accent &amp; style</label><textarea id="pinstr" placeholder="e.g. Thick Cajun accent, slow and sly. Loves crawfish."></textarea></div>
  <div class="card"><h2>Personality</h2><div id="traits"></div></div>
  <div class="card" id="bscard"><h2>Backstory</h2>
-  <label>Where he's from</label><input id="b_origin">
-  <label>Species</label><input id="b_species">
-  <label>How he was caught</label><input id="b_caught">
-  <label>Original purpose</label><input id="b_purpose">
-  <label>How he became self-aware</label><input id="b_awakening"></div>
+<div id="bsfields"></div></div>
  <button class="b" id="psave" style="width:100%">Save persona</button>
 </section>
 <section id="memory" class="tab">
@@ -109,20 +107,31 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
 const VOICES=[["Algenib","male, gravelly"],["Charon","male, informative"],["Puck","male, upbeat"],["Fenrir","male, excitable"],["Orus","male, firm"],["Enceladus","male, breathy"],["Iapetus","male, clear"],["Umbriel","male, easy-going"],["Algieba","male, smooth"],["Rasalgethi","male, informative"],["Alnilam","male, firm"],["Schedar","male, even"],["Achird","male, friendly"],["Zubenelgenubi","male, casual"],["Sadachbia","male, lively"],["Sadaltager","male, knowledgeable"],["Zephyr","female, bright"],["Kore","female, firm"],["Leda","female, youthful"],["Aoede","female, breezy"],["Callirrhoe","female, easy-going"],["Autonoe","female, bright"],["Despina","female, smooth"],["Erinome","female, clear"],["Laomedeia","female, upbeat"],["Achernar","female, soft"],["Gacrux","female, mature"],["Pulcherrima","female, forward"],["Vindemiatrix","female, gentle"],["Sulafat","female, warm"]];
 const TRAITS=["humor","sarcasm","honesty","confidence","warmth","curiosity","verbosity","formality"];
 const $=s=>document.querySelector(s);let S=null,cur=null;
+const BS={fish:[["origin","Where he's from"],["species","Species"],["caught","How he was caught"],["purpose","Original purpose"],["awakening","How he became self-aware"]],
+pilot:[["callsign","Callsign / nickname"],["hometown","Hometown"],["aircraft","What they fly"],["career","Career (airline, military, bush, crop duster...)"],["hours","Flight hours / experience"],["story","Favorite flying story"]],assistant:[]};
+const GROUP_NEW={fish:["New Fish","Puck"],pilot:["New Pilot","Charon"],assistant:["New Assistant","Sulafat"]};
+let G="fish";const ptype=p=>["pilot","assistant"].includes(p.type)?p.type:"fish";
+document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{setGroup(b.dataset.g);cur=null;renderSel(null)});
+function setGroup(g){G=g;document.querySelectorAll(".seg button").forEach(x=>x.classList.toggle("on",x.dataset.g==g));
+ $("#bsfields").innerHTML=BS[g].map(f=>`<label>${f[1]}</label><input id="b_${f[0]}">`).join("");$("#bscard").style.display=BS[g].length?"":"none"}
+setGroup("fish");
 function toast(t){const e=$("#toast");e.textContent=t;e.style.display="block";setTimeout(()=>e.style.display="none",1800)}
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());const ct=r.headers.get("content-type")||"";return ct.includes("json")?r.json():r.text()}
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,.tab").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.t).classList.add("on");if(b.dataset.t=="logs")loadLog()});
 $("#pvoice").innerHTML=VOICES.map(v=>`<option value="${v[0]}">${v[0]} (${v[1]})</option>`).join("");
 $("#traits").innerHTML=TRAITS.map(t=>`<div class="trait"><span>${t[0].toUpperCase()+t.slice(1)}</span><input type="range" min="0" max="100" id="t_${t}" oninput="this.nextElementSibling.textContent=this.value"><b></b></div>`).join("");
 async function load(){S=await api("/api/state");$("#status").innerHTML=`v${S.version}${S.unhinged?" \u{1F92C}":""}<br>${S.state}`;renderSel(cur||S.active);renderFacts();$("#unh").checked=!!S.unhinged;$("#tz").value=S.tz;$("#wplace").value=S.wquery||"";$("#wunits").value=S.wunits||"F";$("#whint").textContent=S.wplace?"Billy reports weather for "+S.wplace:"No location set: Billy guesses from his internet connection.";$("#wake").innerHTML=(S.wakes||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join("");$("#wake").value=S.wake;$("#wakehint").textContent=(S.wakes||[]).length>1?"Say this to wake Billy up. Takes effect right away.":"Only Hi ESP is installed. Reflash once over USB from the web installer (leave Erase unchecked) to get the other wake words.";$("#clock").textContent=S.time?"Billy thinks it is "+S.time:"Clock not synced yet";$("#vol").value=S.volume;$("#volv").textContent=S.volume;$("#sysinfo").textContent=`Firmware ${S.version} · ${S.ip} · free RAM ${S.heap} · ${S.personas.length} personas · ${S.facts.length} memories`}
-function renderSel(id){const ps=S.personas;const opt=p=>`<option value="${p.id}">${p.name}${p.id==S.active?" ★ active":""}</option>`;$("#psel").innerHTML=`<optgroup label="Fish characters">${ps.filter(p=>p.type!="assistant").map(opt).join("")}</optgroup><optgroup label="Regular assistants">${ps.filter(p=>p.type=="assistant").map(opt).join("")}</optgroup>`;if(!ps.find(p=>p.id==id))id=S.active;$("#psel").value=id;show(id)}
-function show(id){cur=id;const p=S.personas.find(x=>x.id==id);if(!p)return;$("#pname").value=p.name||"";$("#ptype").value=p.type||"fish";$("#bscard").style.display=$("#ptype").value=="assistant"?"none":"";$("#pvoice").value=p.voice||"Algenib";$("#pinstr").value=p.instructions||"";const t=p.traits||{};TRAITS.forEach(k=>{const e=$("#t_"+k);e.value=t[k]??50;e.nextElementSibling.textContent=e.value});const b=p.backstory||{};["origin","species","caught","purpose","awakening"].forEach(k=>$("#b_"+k).value=b[k]||"")}
-function collect(){const t={};TRAITS.forEach(k=>t[k]=+$("#t_"+k).value);const b={};["origin","species","caught","purpose","awakening"].forEach(k=>b[k]=$("#b_"+k).value);return{id:cur,type:$("#ptype").value,name:$("#pname").value.trim()||"Billy",voice:$("#pvoice").value,instructions:$("#pinstr").value,traits:t,backstory:b}}
+let firstLoad=true;
+function renderSel(id){if(firstLoad){firstLoad=false;const a=S.personas.find(p=>p.id==S.active);if(a)setGroup(ptype(a))}
+ const ps=S.personas.filter(p=>ptype(p)==G);const opt=p=>`<option value="${p.id}">${p.name}${p.id==S.active?" ★ active":""}</option>`;
+ $("#psel").innerHTML=ps.map(opt).join("");if(!ps.find(p=>p.id==id))id=(ps.find(p=>p.id==S.active)||ps[0]||{}).id;
+ if(!id){cur=null;$("#pname").value="";return}$("#psel").value=id;show(id)}
+function show(id){cur=id;const p=S.personas.find(x=>x.id==id);if(!p)return;$("#pname").value=p.name||"";$("#pvoice").value=p.voice||"Algenib";$("#pinstr").value=p.instructions||"";const t=p.traits||{};TRAITS.forEach(k=>{const e=$("#t_"+k);e.value=t[k]??50;e.nextElementSibling.textContent=e.value});const b=p.backstory||{};BS[G].forEach(f=>$("#b_"+f[0]).value=b[f[0]]||"")}
+function collect(){const t={};TRAITS.forEach(k=>t[k]=+$("#t_"+k).value);const b={};BS[G].forEach(f=>b[f[0]]=$("#b_"+f[0]).value);return{id:cur,type:G,name:$("#pname").value.trim()||GROUP_NEW[G][0],voice:$("#pvoice").value,instructions:$("#pinstr").value,traits:t,backstory:b}}
 $("#psel").onchange=e=>show(e.target.value);
-$("#ptype").onchange=e=>$("#bscard").style.display=e.target.value=="assistant"?"none":"";
 $("#psave").onclick=async()=>{const r=await api("/api/persona",collect());cur=r.id;await load();toast("Saved")};
 $("#mkactive").onclick=async()=>{await api("/api/persona",collect());await api("/api/active",{id:cur});await load();toast("Billy will use this persona")};
-$("#pnew").onclick=async()=>{const r=await api("/api/persona",{id:"",type:"fish",name:"New Fish",voice:"Puck",instructions:"",traits:Object.fromEntries(TRAITS.map(t=>[t,50])),backstory:{}});cur=r.id;await load();toast("Created")};
+$("#pnew").onclick=async()=>{const r=await api("/api/persona",{id:"",type:G,name:GROUP_NEW[G][0],voice:GROUP_NEW[G][1],instructions:"",traits:Object.fromEntries(TRAITS.map(t=>[t,50])),backstory:{}});cur=r.id;await load();toast("Created")};
 $("#pdup").onclick=async()=>{const p=collect();p.id="";p.name+=" copy";const r=await api("/api/persona",p);cur=r.id;await load();toast("Duplicated")};
 $("#pdel").onclick=async()=>{if(S.personas.length<2)return toast("Keep at least one");if(!confirm("Delete this persona?"))return;await api("/api/persona/delete",{id:cur});cur=null;await load();toast("Deleted")};
 function renderFacts(){$("#facts").innerHTML=S.facts.length?S.facts.map((f,i)=>`<div class="fact"><div>${f.replace(/</g,"&lt;")}</div><button class="d" onclick="delFact(${i})">&#x2715;</button></div>`).join(""):'<div class="hint" style="padding:10px 0">Nothing yet.</div>'}
@@ -204,13 +213,15 @@ void registerWebApi() {
     p.clear();
     p["id"] = id;
     p["name"] = (in["name"] | "Billy");
-    p["type"] = String(in["type"] | "fish") == "assistant" ? "assistant" : "fish";
+    String ty = in["type"] | "fish";
+    p["type"] = (ty == "assistant" || ty == "pilot") ? ty : String("fish");
     p["voice"] = (in["voice"] | "Algenib");
     p["instructions"] = (in["instructions"] | "");
     JsonObject t = p["traits"].to<JsonObject>();
     for (int i = 0; i < NUM_TRAITS; i++) t[TRAITS[i]] = constrain((int)(in["traits"][TRAITS[i]] | 50), 0, 100);
     JsonObject b = p["backstory"].to<JsonObject>();
-    for (const char *k : {"origin", "species", "caught", "purpose", "awakening"}) b[k] = (in["backstory"][k] | "");
+    for (const char *k : {"origin", "species", "caught", "purpose", "awakening", "callsign", "hometown", "aircraft", "career", "hours", "story"})
+      if (in["backstory"][k].is<const char *>() && strlen(in["backstory"][k] | "")) b[k] = (in["backstory"][k] | "");
     savePersonas();
     if (id == activePersona()["id"].as<String>()) personaSwitchPending = true;
     Log.println("[web] saved persona " + p["name"].as<String>());

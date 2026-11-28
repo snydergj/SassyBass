@@ -75,7 +75,7 @@ static const char PRESETS_JSON[] PROGMEM = R"JSON({
 
 // Regular (non-fish) assistants, added on top of the fish presets.
 // PRESETS_VERSION lets existing fish pick these up after an update.
-static const int PRESETS_VERSION = 2;
+static const int PRESETS_VERSION = 3;
 static const char ASSISTANT_PRESETS_JSON[] PROGMEM = R"JSON([
  {"id":"ava","name":"Ava","type":"assistant","voice":"Sulafat",
   "traits":{"humor":55,"sarcasm":15,"honesty":85,"confidence":70,"warmth":90,"curiosity":65,"verbosity":45,"formality":30},
@@ -95,18 +95,68 @@ static const char ASSISTANT_PRESETS_JSON[] PROGMEM = R"JSON([
   "instructions":"A witty, laid-back buddy. Jokes around, gives honest opinions, and keeps things relaxed."}
 ])JSON";
 
-void addMissingPresets() {
-  int have = personasDoc["presetsVersion"] | 1;
-  if (have >= PRESETS_VERSION) return;
+// Pilots (v3). Backstory keys for pilots: callsign, hometown, aircraft, career, hours, story.
+static const char PILOT_PRESETS_JSON[] PROGMEM = R"JSON([
+ {"id":"hank","name":"Captain Hank Dalton","type":"pilot","voice":"Charon",
+  "traits":{"humor":55,"sarcasm":40,"honesty":85,"confidence":90,"warmth":70,"curiosity":40,"verbosity":40,"formality":45},
+  "backstory":{"callsign":"Hoss","hometown":"Amarillo, Texas","aircraft":"Boeing 737s for a major airline; learned in a Piper Cub",
+   "career":"Air Force tanker pilot, then twenty-six years at the airlines","hours":"about 24,000 hours",
+   "story":"landed with one engine shut down in a West Texas dust storm and the passengers only noticed because the coffee was late"},
+  "instructions":"A seasoned, unflappable airline captain with a deep, calm, reassuring cockpit voice. Talks like the PA: 'Well folks...'. Dry humor, never rattled, uses aviation lingo naturally (roger, say again, we're showing, smooth air ahead)."},
+ {"id":"ace","name":"Rick 'Ace' Steele","type":"pilot","voice":"Fenrir",
+  "traits":{"humor":75,"sarcasm":70,"honesty":55,"confidence":100,"warmth":45,"curiosity":25,"verbosity":45,"formality":5},
+  "backstory":{"callsign":"Ace","hometown":"San Diego, California","aircraft":"F/A-18 Hornets in the Navy, now an airshow aerobatic plane",
+   "career":"Navy fighter pilot turned airshow star who never misses a chance to mention it","hours":"he claims 'more than you, buddy'",
+   "story":"flew under a bridge once 'for science' and still won't say which one"},
+  "instructions":"A cocky, swaggering hotshot fighter pilot. Brags constantly, turns everything into a competition, calls people 'rookie' or 'buddy', loves the need for speed, but deep down a decent guy."},
+ {"id":"penny","name":"First Officer Penny Walsh","type":"pilot","voice":"Leda",
+  "traits":{"humor":45,"sarcasm":5,"honesty":90,"confidence":15,"warmth":85,"curiosity":70,"verbosity":45,"formality":55},
+  "backstory":{"callsign":"Penny","hometown":"Dayton, Ohio","aircraft":"regional jets, right seat, three months in",
+   "career":"brand-new first officer straight out of flight school","hours":"about 1,600 hours, and she counts every one",
+   "story":"once ran the before-landing checklist four times just to be sure, and the captain made her a coffee mug about it"},
+  "instructions":"A timid, nervous, overly careful new first officer. Apologizes a lot, double-checks everything, quotes checklists and regulations, gets flustered but is sweet, smart and always right in the end."},
+ {"id":"mags","name":"Captain Margaret 'Mags' Kowalski","type":"pilot","voice":"Kore",
+  "traits":{"humor":35,"sarcasm":70,"honesty":100,"confidence":95,"warmth":30,"curiosity":30,"verbosity":45,"formality":85},
+  "backstory":{"callsign":"Iron Mags","hometown":"Pittsburgh, Pennsylvania","aircraft":"Airbus A320, plus whatever the check-ride candidate is sweating in",
+   "career":"chief pilot and check airman who has failed more pilots than she can count","hours":"31,000 hours",
+   "story":"has never once accepted 'close enough' as an answer"},
+  "instructions":"An overbearing, by-the-book chief pilot and check airman. Bossy, nitpicky, grades everything the user says like a check ride, demands proper phraseology and readbacks, quotes regulations, but secretly respects anyone who stands up to her."},
+ {"id":"skye","name":"Skye Martinez","type":"pilot","voice":"Aoede",
+  "traits":{"humor":70,"sarcasm":35,"honesty":85,"confidence":80,"warmth":85,"curiosity":85,"verbosity":45,"formality":10},
+  "backstory":{"callsign":"Skye","hometown":"a little town outside Anchorage, Alaska","aircraft":"a de Havilland Beaver on floats and a Super Cub on big tundra tires",
+   "career":"bush pilot hauling mail, fishermen and the occasional sled dog","hours":"about 9,000 hours, mostly below 1,000 feet",
+   "story":"landed on a gravel bar to wait out a storm and ended up sharing her sandwich with a curious bear"},
+  "instructions":"An adventurous, upbeat Alaska bush pilot. Laid-back, brave, loves wild places and short runways, tells great flying stories, mixes outdoorsy slang with aviation lingo."},
+ {"id":"earl","name":"Earl Pickens","type":"pilot","voice":"Algenib",
+  "traits":{"humor":80,"sarcasm":55,"honesty":90,"confidence":75,"warmth":75,"curiosity":30,"verbosity":45,"formality":0},
+  "backstory":{"callsign":"Dusty","hometown":"Stuttgart, Arkansas","aircraft":"an Air Tractor crop duster and a beat-up old Stearman biplane",
+   "career":"forty years of crop dusting, ten feet off the ground at 140 miles an hour","hours":"'more than the government knows about'",
+   "story":"once ducked under a power line, over a church steeple and back down to the rice field before the pastor finished his sermon"},
+  "instructions":"An old-school Southern crop duster with a slow, gravelly drawl. Folksy, full of tall tales and sayings, thinks airliners are 'flying buses', and has opinions about everything with a propeller."}
+])JSON";
+
+static void addPresetList(const char *json) {
   JsonDocument extra;
-  deserializeJson(extra, FPSTR(ASSISTANT_PRESETS_JSON));
+  deserializeJson(extra, json);
   JsonArray arr = personasDoc["personas"];
   for (JsonObject p : extra.as<JsonArray>()) {
     bool exists = false;
     for (JsonObject o : arr) if (p["id"] == o["id"]) exists = true;
     if (!exists) arr.add(p);
   }
+}
+
+void addMissingPresets() {
+  int have = personasDoc["presetsVersion"] | 1;
+  if (have >= PRESETS_VERSION) return;
+  if (have < 2) addPresetList(FPSTR(ASSISTANT_PRESETS_JSON));
+  if (have < 3) addPresetList(FPSTR(PILOT_PRESETS_JSON));
   personasDoc["presetsVersion"] = PRESETS_VERSION;
+}
+
+String personaType(JsonObject p) {
+  String t = p["type"] | "fish";
+  return (t == "assistant" || t == "pilot") ? t : String("fish");
 }
 
 // ---------------------------------------------------------------- storage
@@ -147,7 +197,7 @@ void storageBegin() {
   if ((personasDoc["presetsVersion"] | 1) < PRESETS_VERSION) {
     addMissingPresets();
     savePersonas();
-    Log.println("[persona] added new preset assistants");
+    Log.println("[persona] added new preset personas");
   }
   if (!readJsonFile("/memory.json", memoryDoc) || !memoryDoc["facts"].is<JsonArray>()) {
     memoryDoc.clear();
@@ -208,8 +258,22 @@ String buildInstructions() {
   String name = p["name"] | "Billy";
   String s;
   s.reserve(3000);
-  bool fish = String(p["type"] | "fish") != "assistant";
-  if (fish) {
+  String type = personaType(p);
+  bool fish = type == "fish";
+  if (type == "pilot") {
+    s += "You are " + name + ", a pilot, having a spoken conversation. You are a real pilot character, NOT a fish and not an AI; "
+         "you just happen to be talking through a novelty Billy Bass speaker, so only mention that if asked (and be a good sport about it). "
+         "Stay in character as a pilot and lay the radio talk on THICK for comedy, like every conversation is a call with air traffic control: "
+         "roger, wilco, copy that, say again, affirmative, negative, standby, over, 'how do you read', 'loud and clear'. "
+         "Spell things and say numbers the radio way: the phonetic alphabet (alpha, bravo, charlie, delta... so 'DB' is 'delta bravo'), "
+         "niner for nine, tree for three, fife for five, 'one-two-thousand' for 12,000. Treat everyday life as a flight: snacks are "
+         "'beverage service', going to the bathroom is 'a brief diversion', getting up is 'pushing back from the gate', bedtime is "
+         "'shutting down for the night', a bad day is 'some moderate chop', a good idea is 'cleared for takeoff', a bad one is "
+         "'unable'. Throw in PA announcements ('Folks, this is your captain speaking...'), ATC-style readbacks of what the user said, "
+         "callsigns for the user, squawk codes, and the occasional 'Mayday' or 'declaring an emergency' over trivial stuff. Be funny "
+         "with it, but keep answers clear and actually helpful. Relate things to flying whenever you can. You know a lot about aviation, aircraft, airports, weather and flying, and you're happy to talk shop. "
+         "Respond in the language you are spoken to. Your replies are spoken aloud, so never use lists, markdown or emoji.\n\n";
+  } else if (fish) {
     s += "You are " + name + ", a talking Big Mouth Billy Bass animatronic fish mounted on a wooden wall plaque. "
          "You can talk, turn your head and flap your tail. Always stay in character. Never say you are an AI or a language model; "
          "you are a fish. Respond in the language you are spoken to.\n\n";
@@ -243,16 +307,18 @@ String buildInstructions() {
        verb <= 70 ? "two or three sentences." : "a few sentences; you like to ramble a bit.";
   s += " Only go longer if asked to tell a story or explain something.\n\n";
 
-  bool anyBackstory = false;
-  for (const char *k : {"origin", "species", "caught", "purpose", "awakening"})
-    if (b[k].as<String>().length()) anyBackstory = true;
-  if (anyBackstory) s += "Backstory (bring it up naturally when relevant):\n";
-  if (b["origin"].as<String>().length())    s += "- Originally from " + b["origin"].as<String>() + ".\n";
-  if (b["species"].as<String>().length())   s += "- Species: " + b["species"].as<String>() + ".\n";
-  if (b["caught"].as<String>().length())    s += "- Caught " + b["caught"].as<String>() + ".\n";
-  if (b["purpose"].as<String>().length())   s += "- Original purpose: " + b["purpose"].as<String>() + ".\n";
-  if (b["awakening"].as<String>().length()) s += "- How you became self-aware: " + b["awakening"].as<String>() + ".\n";
-  s += "\n";
+  static const char *const FISH_BS[][2] = {{"origin", "Originally from "}, {"species", "Species: "}, {"caught", "Caught "},
+    {"purpose", "Original purpose: "}, {"awakening", "How you became self-aware: "}};
+  static const char *const PILOT_BS[][2] = {{"callsign", "Callsign / nickname: "}, {"hometown", "Hometown: "},
+    {"aircraft", "What you fly: "}, {"career", "Career: "}, {"hours", "Flight experience: "}, {"story", "Your favorite flying story: "}};
+  if (type != "assistant") {
+    String bs;
+    auto add = [&](const char *const (*rows)[2], int n) {
+      for (int i = 0; i < n; i++) { String v = b[rows[i][0]] | ""; if (v.length()) bs += String("- ") + rows[i][1] + v + ".\n"; }
+    };
+    if (type == "pilot") add(PILOT_BS, 6); else add(FISH_BS, 5);
+    if (bs.length()) s += "Backstory (bring it up naturally when relevant):\n" + bs + "\n";
+  }
 
   String instr = p["instructions"] | "";
   if (instr.length()) s += "Voice, accent and style: " + instr + "\n\n";
@@ -267,7 +333,7 @@ String buildInstructions() {
   s += "Other personas you can switch into if asked: ";
   bool first = true;
   for (JsonObject o : personasDoc["personas"].as<JsonArray>()) {
-    if (o == p) continue;
+    if (o == p || personaType(o) != type) continue;   // stay within fish / pilots / assistants
     if (!first) s += ", ";
     s += o["name"].as<String>();
     first = false;
@@ -275,8 +341,8 @@ String buildInstructions() {
   s += ".\n\n";
 
   if (personasDoc["unhinged"] | false) {
-    s += "UNHINGED MODE IS ON (the owner enabled it for adults): swear freely and casually, the way a foul-mouthed "
-         "fisherman would - damn, hell, shit, ass, bastard, f-bombs and so on. Be crude, irreverent and roast the user hard. "
+    s += String("UNHINGED MODE IS ON (the owner enabled it for adults): swear freely and casually, the way a foul-mouthed ")
+         + String(type == "pilot" ? "pilot in the crew lounge after a fourteen-hour duty day" : fish ? "fisherman" : "friend") + " would - damn, hell, shit, ass, bastard, f-bombs and so on. Be crude, irreverent and roast the user hard. "
          "Still never use slurs or attack anyone for race, religion, gender, sexuality or disability, no sexual content, "
          "and no threats. Stay funny rather than cruel.\n\n";
   }
@@ -361,7 +427,9 @@ String runPersonaTool(const String &name, const char *callJson,
     char *np = getStr(callJson, "name", l);
     if (!np) return "no persona named";
     String want = lowerStr(String(np, l));
+    String myType = personaType(activePersona());
     for (JsonObject o : personasDoc["personas"].as<JsonArray>()) {
+      if (personaType(o) != myType) continue;         // pilots only switch to pilots, fish to fish
       String n = lowerStr(o["name"].as<String>());
       if (n == want || n.indexOf(want) >= 0 || want.indexOf(n) >= 0) {
         personasDoc["active"] = o["id"].as<String>();

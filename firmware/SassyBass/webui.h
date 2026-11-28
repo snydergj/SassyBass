@@ -7,6 +7,7 @@
 #include <ArduinoJson.h>
 #include "persona.h"
 #include "logtee.h"
+#include "weather.h"
 
 extern WebServer web;
 extern int volume;
@@ -82,6 +83,11 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
   <div class="hint">For adults. Applies to every persona. Google's own safety filters still apply, so he may hold back on the worst stuff.</div></div>
  <div class="card"><h2>Wake word</h2><select id="wake"></select>
   <div class="hint" id="wakehint"></div></div>
+ <div class="card"><h2>Weather location</h2>
+  <div class="row"><input id="wplace" placeholder="City, state or ZIP (blank = guess from internet)" style="flex:1">
+  <select id="wunits" style="flex:0 0 70px"><option value="F">&deg;F</option><option value="C">&deg;C</option></select></div>
+  <div class="row" style="margin-top:8px"><button class="b" id="wsave">Save</button><button class="s" id="wtest">Test</button></div>
+  <div class="hint" id="whint"></div></div>
  <div class="card"><h2>Time zone</h2><select id="tz">
   <option value="EST5EDT,M3.2.0,M11.1.0">Eastern</option><option value="CST6CDT,M3.2.0,M11.1.0">Central</option>
   <option value="MST7MDT,M3.2.0,M11.1.0">Mountain</option><option value="MST7">Arizona</option>
@@ -108,7 +114,7 @@ async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:"POST",he
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,.tab").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.t).classList.add("on");if(b.dataset.t=="logs")loadLog()});
 $("#pvoice").innerHTML=VOICES.map(v=>`<option value="${v[0]}">${v[0]} (${v[1]})</option>`).join("");
 $("#traits").innerHTML=TRAITS.map(t=>`<div class="trait"><span>${t[0].toUpperCase()+t.slice(1)}</span><input type="range" min="0" max="100" id="t_${t}" oninput="this.nextElementSibling.textContent=this.value"><b></b></div>`).join("");
-async function load(){S=await api("/api/state");$("#status").innerHTML=`v${S.version}${S.unhinged?" \u{1F92C}":""}<br>${S.state}`;renderSel(cur||S.active);renderFacts();$("#unh").checked=!!S.unhinged;$("#tz").value=S.tz;$("#wake").innerHTML=(S.wakes||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join("");$("#wake").value=S.wake;$("#wakehint").textContent=(S.wakes||[]).length>1?"Say this to wake Billy up. Takes effect right away.":"Only Hi ESP is installed. Reflash once over USB from the web installer (leave Erase unchecked) to get the other wake words.";$("#clock").textContent=S.time?"Billy thinks it is "+S.time:"Clock not synced yet";$("#vol").value=S.volume;$("#volv").textContent=S.volume;$("#sysinfo").textContent=`Firmware ${S.version} · ${S.ip} · free RAM ${S.heap} · ${S.personas.length} personas · ${S.facts.length} memories`}
+async function load(){S=await api("/api/state");$("#status").innerHTML=`v${S.version}${S.unhinged?" \u{1F92C}":""}<br>${S.state}`;renderSel(cur||S.active);renderFacts();$("#unh").checked=!!S.unhinged;$("#tz").value=S.tz;$("#wplace").value=S.wquery||"";$("#wunits").value=S.wunits||"F";$("#whint").textContent=S.wplace?"Billy reports weather for "+S.wplace:"No location set: Billy guesses from his internet connection.";$("#wake").innerHTML=(S.wakes||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join("");$("#wake").value=S.wake;$("#wakehint").textContent=(S.wakes||[]).length>1?"Say this to wake Billy up. Takes effect right away.":"Only Hi ESP is installed. Reflash once over USB from the web installer (leave Erase unchecked) to get the other wake words.";$("#clock").textContent=S.time?"Billy thinks it is "+S.time:"Clock not synced yet";$("#vol").value=S.volume;$("#volv").textContent=S.volume;$("#sysinfo").textContent=`Firmware ${S.version} · ${S.ip} · free RAM ${S.heap} · ${S.personas.length} personas · ${S.facts.length} memories`}
 function renderSel(id){const ps=S.personas;const opt=p=>`<option value="${p.id}">${p.name}${p.id==S.active?" ★ active":""}</option>`;$("#psel").innerHTML=`<optgroup label="Fish characters">${ps.filter(p=>p.type!="assistant").map(opt).join("")}</optgroup><optgroup label="Regular assistants">${ps.filter(p=>p.type=="assistant").map(opt).join("")}</optgroup>`;if(!ps.find(p=>p.id==id))id=S.active;$("#psel").value=id;show(id)}
 function show(id){cur=id;const p=S.personas.find(x=>x.id==id);if(!p)return;$("#pname").value=p.name||"";$("#ptype").value=p.type||"fish";$("#bscard").style.display=$("#ptype").value=="assistant"?"none":"";$("#pvoice").value=p.voice||"Algenib";$("#pinstr").value=p.instructions||"";const t=p.traits||{};TRAITS.forEach(k=>{const e=$("#t_"+k);e.value=t[k]??50;e.nextElementSibling.textContent=e.value});const b=p.backstory||{};["origin","species","caught","purpose","awakening"].forEach(k=>$("#b_"+k).value=b[k]||"")}
 function collect(){const t={};TRAITS.forEach(k=>t[k]=+$("#t_"+k).value);const b={};["origin","species","caught","purpose","awakening"].forEach(k=>b[k]=$("#b_"+k).value);return{id:cur,type:$("#ptype").value,name:$("#pname").value.trim()||"Billy",voice:$("#pvoice").value,instructions:$("#pinstr").value,traits:t,backstory:b}}
@@ -125,6 +131,8 @@ window.delFact=async i=>{S.facts.splice(i,1);await saveFacts();toast("Forgotten"
 $("#addfact").onclick=async()=>{const v=$("#newfact").value.trim();if(!v)return;S.facts.push(v);$("#newfact").value="";await saveFacts();toast("Remembered")};
 $("#unh").onchange=e=>api("/api/unhinged",{on:e.target.checked}).then(()=>{S.unhinged=e.target.checked;toast(e.target.checked?"Unhinged mode ON":"Unhinged mode off")});
 $("#wake").onchange=e=>api("/api/wake",{id:e.target.value}).then(()=>{toast("Wake word: "+e.target.selectedOptions[0].text);load()});
+$("#wsave").onclick=()=>api("/api/weather",{place:$("#wplace").value,units:$("#wunits").value}).then(r=>{toast("Weather: "+r);load()}).catch(e=>toast(e.message));
+$("#wtest").onclick=()=>{$("#whint").textContent="Checking...";api("/api/weather/test").then(r=>$("#whint").textContent=r).catch(e=>$("#whint").textContent=e.message)};
 $("#tz").onchange=e=>api("/api/tz",{tz:e.target.value}).then(()=>{toast("Time zone set");load()});
 $("#vol").oninput=e=>$("#volv").textContent=e.target.value;$("#vol").onchange=e=>api("/api/volume",{v:+e.target.value}).then(()=>toast("Volume set"));
 document.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>fetch("/api/test?m="+b.dataset.m));
@@ -171,6 +179,9 @@ void registerWebApi() {
     d["volume"] = volume;
     d["unhinged"] = personasDoc["unhinged"] | false;
     d["tz"] = currentTz();
+    d["wquery"] = personasDoc["weather"]["query"] | "";
+    d["wplace"] = personasDoc["weather"]["place"] | "";
+    d["wunits"] = weatherUnits();
     d["wake"] = personasDoc["wake"] | "wn9_hiesp";
     d["wakeName"] = activeWakeName();
     wakeListJson(d["wakes"].to<JsonArray>());
@@ -254,6 +265,18 @@ void registerWebApi() {
     if (setWakeWord(in["id"] | "")) web.send(200, "text/plain", "ok");
     else web.send(400, "text/plain", "that wake word isn't installed");
   });
+
+  web.on("/api/weather", HTTP_POST, [] {
+    JsonDocument in; if (!readBody(in)) return;
+    String q = in["place"] | "", u = in["units"] | "F";
+    q.trim();
+    if (q.isEmpty()) { personasDoc.remove("weather"); personasDoc["weather"]["units"] = u; savePersonas(); web.send(200, "text/plain", "guessing from internet"); return; }
+    String name = setWeatherLocation(q, u);
+    if (name.isEmpty()) { web.send(400, "text/plain", "Couldn't find " + q + ". Try 'City, ST'."); return; }
+    Log.printf("[weather] location set to %s\n", name.c_str());
+    web.send(200, "text/plain", name);
+  });
+  web.on("/api/weather/test", HTTP_GET, [] { web.send(200, "text/plain", getWeather("now", "")); });
 
   web.on("/api/tz", HTTP_POST, [] {
     JsonDocument in; if (!readBody(in)) return;

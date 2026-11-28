@@ -36,6 +36,7 @@ extern "C" {
 #include "ws_client.h"
 #include "ota.h"
 #include "persona.h"
+#include "weather.h"
 #include "webui.h"
 
 // ---------------------------------------------------------------- globals
@@ -484,6 +485,13 @@ String runTool(const String &name, const char *callJson) {
   if (pr.length()) return pr;
   size_t l;
   if (name == "end_conversation") { requestEnd(); return "ok, ending after your goodbye"; }
+  if (name == "get_weather") {
+    char *w = findStr(callJson, "when", l);
+    String when = w ? String(w, l) : "now";
+    char *pl = findStr(callJson, "place", l);
+    String place = pl ? String(pl, l) : "";
+    return getWeather(when, place);
+  }
   if (name == "move_fish") {
     char *a = findStr(callJson, "action", l);
     String action = a ? String(a, l) : "";
@@ -551,7 +559,10 @@ void handleToolCall(char *msg) {
     if (responses.length()) responses += ",";
     responses += "{";
     if (id.length()) responses += "\"id\":\"" + id + "\",";
-    responses += "\"name\":\"" + name + "\",\"response\":{\"result\":\"" + jsonEscape(result.c_str()) + "\",\"scheduling\":\"SILENT\"}}";
+    // get_weather is a blocking tool: Gemini waits for the answer and then says it.
+    // The others are NON_BLOCKING and answered SILENT so Billy doesn't repeat himself.
+    String sched = name == "get_weather" ? "" : ",\"scheduling\":\"SILENT\"";
+    responses += "\"name\":\"" + name + "\",\"response\":{\"result\":\"" + jsonEscape(result.c_str()) + "\"" + sched + "}}";
     const char *close = strchr(p, ']');                  // stop at the end of the functionCalls array
     const char *nextObj = strchr(p, '{');
     if (!nextObj || (close && close < nextObj)) break;
@@ -565,7 +576,7 @@ void handleToolCall(char *msg) {
 // finished talking, so no button is needed.
 void sendSetup() {
   String tools = FPSTR(TOOL_DECLS);
-  tools.replace("\"functionDeclarations\":[", String("\"functionDeclarations\":[") + FPSTR(PERSONA_TOOL_DECLS));
+  tools.replace("\"functionDeclarations\":[", String("\"functionDeclarations\":[") + FPSTR(WEATHER_TOOL_DECL) + FPSTR(PERSONA_TOOL_DECLS));
   String j = "{\"setup\":{"
              "\"model\":\"models/" GEMINI_MODEL "\","
              "\"generationConfig\":{"

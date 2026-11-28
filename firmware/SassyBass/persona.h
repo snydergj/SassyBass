@@ -283,7 +283,8 @@ String buildInstructions() {
 
   s += "Tools: when the user shares something worth remembering about themselves or the people around them, or asks you to remember "
        "something, call remember_fact. Call forget_fact when asked to forget. When asked to be more or less funny, sarcastic, etc., "
-       "call adjust_trait. When asked to become another character, call switch_persona. Your tools run silently; never repeat a "
+       "call adjust_trait. When asked to become another character, call switch_persona. For any weather question, call get_weather "
+       "and give the answer briefly in character, rounding numbers and skipping details nobody asked for. Your other tools run silently; never repeat a "
        "sentence you already said after using one. When the user says goodbye or wants to stop chatting, say a quick goodbye "
        "and call end_conversation.";
   return s;

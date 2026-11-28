@@ -149,8 +149,8 @@ static void addPresetList(const char *json) {
 void addMissingPresets() {
   int have = personasDoc["presetsVersion"] | 1;
   if (have >= PRESETS_VERSION) return;
-  if (have < 2) addPresetList(FPSTR(ASSISTANT_PRESETS_JSON));
-  if (have < 3) addPresetList(FPSTR(PILOT_PRESETS_JSON));
+  if (have < 2) addPresetList(ASSISTANT_PRESETS_JSON);
+  if (have < 3) addPresetList(PILOT_PRESETS_JSON);
   personasDoc["presetsVersion"] = PRESETS_VERSION;
 }
 

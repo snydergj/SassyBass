@@ -390,6 +390,11 @@ void camStateJson(JsonObject o) {
 void camRegisterWeb(WebServer &web) {
   web.on("/cam.jpg", HTTP_GET, [&web] {
     camLastViewer = millis();
+    if (!camDetectAllowed) {     // chatting: don't let JPEG encoding + Wi-Fi sends starve the Gemini connection
+      web.sendHeader("Retry-After", "2");
+      web.send(503, "text/plain", "paused while Billy is chatting");
+      return;
+    }
     uint8_t *jpg = nullptr; size_t len = 0;
     if (!camJpeg(&jpg, &len, 60)) { web.send(503, "text/plain", "no camera frame"); return; }
     web.sendHeader("Cache-Control", "no-store");

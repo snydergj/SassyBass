@@ -154,7 +154,7 @@ function camRender(){const C=S.cam;if(!C)return;$("#camnav").style.display="";co
 async function camSave(){const cls=[...document.querySelectorAll(".ccls")].filter(e=>e.checked).map(e=>e.value);
  await api("/api/cam",{trigger:$("#c_trigger").checked,snapshot:$("#c_snapshot").checked,vflip:$("#c_vflip").checked,hmirror:$("#c_hmirror").checked,score:+$("#c_score").value,cooldown:+$("#c_cooldown").value,rearm:+$("#c_rearm").value,classes:cls});toast("Camera settings saved");load()}
 async function camLoop(){if(camOn)return;camOn=true;let n=0,t0=Date.now();
- while($("#camera").classList.contains("on")){try{const r=await fetch("/cam.jpg?t="+Date.now());if(r.ok){const det=JSON.parse(r.headers.get("X-Det")||"[]");const b=await r.blob();const u=URL.createObjectURL(b);const im=$("#camimg");
+ while($("#camera").classList.contains("on")){try{const r=await fetch("/cam.jpg?t="+Date.now());if(r.status==503){$("#camfps").textContent="paused while chatting";await new Promise(x=>setTimeout(x,1500));continue}if(r.ok){const det=JSON.parse(r.headers.get("X-Det")||"[]");const b=await r.blob();const u=URL.createObjectURL(b);const im=$("#camimg");
    await new Promise(res=>{im.onload=res;im.onerror=res;im.src=u});URL.revokeObjectURL(u);camDraw(det);n++;if(Date.now()-t0>2000){$("#camfps").textContent=(n*1000/(Date.now()-t0)).toFixed(1)+" fps";n=0;t0=Date.now()}}}catch(e){}
   await new Promise(r=>setTimeout(r,120))}camOn=false}
 function camDraw(det){const im=$("#camimg"),cv=$("#camcv");cv.width=im.clientWidth;cv.height=im.clientHeight;const g=cv.getContext("2d");g.clearRect(0,0,cv.width,cv.height);

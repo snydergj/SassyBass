@@ -34,6 +34,8 @@
 #include "persona.h"
 #include "logtee.h"
 #include "ota.h"
+#include <Preferences.h>
+extern Preferences prefs;
 
 // Waveshare ESP32-S3-AUDIO-Board camera pins (from Waveshare's own camera demo).
 // SCCB shares the board I2C bus (GPIO10/11) that Wire already runs on.
@@ -409,11 +411,44 @@ void camPauseAndWait() {
 
 // Only from loop()/setup() with detection paused and the wake engine stopped:
 // opening a model file needs internal RAM the wake engine otherwise holds.
+static size_t psramLargest() { return heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM); }
+// Rough PSRAM needed to load each model (weights + working memory, which must be one contiguous block)
+#define NEED_RECOG  (1100 * 1024)
+#define NEED_DETECT (450 * 1024)
+volatile bool camSafeMode = false;      // models crashed last boot: don't load any until settings change
+
 void camLoadModels() {
   camModelsDirty = false;
+  if (camSafeMode) return;
+  // Recognition first: its working memory needs the biggest single block of PSRAM
+  if (camSet.recog && !camFeat) {
+    if (psramLargest() < NEED_RECOG) {
+      Log.printf("[cam] not enough free PSRAM for face recognition (largest block %u KB) - turn off some camera classes\n",
+                 (unsigned)(psramLargest() / 1024));
+      camStatus = "not enough memory for face recognition - turn off dog/cat detection";
+      camSet.recog = false;
+    } else {
+      Log.println("[cam] loading face recognition model");
+      heap_caps_malloc_extmem_enable(0);
+      camFeat = new FaceFeat((String("/littlefs") + modelPath(FACEID_FILE)).c_str());
+      camFaceDb = new dl::recognition::DataBase(FACE_DB, camFeat->get_feat_len());
+      heap_caps_malloc_extmem_enable(2048);
+      Log.printf("[cam] face recognition ready, %d face photos (PSRAM largest block now %u KB)\n", camFaceDb->get_num_feats(),
+                 (unsigned)(psramLargest() / 1024));
+    }
+  } else if (!camSet.recog && camFeat) {
+    delete camFeat; camFeat = nullptr;
+    delete camFaceDb; camFaceDb = nullptr;
+  }
   for (int i = 0; i < NUM_CAM_MODELS; i++) {
     CamModel &m = camModels[i];
     bool want = camSet.cls[i];
+    if (want && !m.det && psramLargest() < NEED_DETECT) {
+      Log.printf("[cam] not enough free PSRAM for the %s model (largest block %u KB) - skipped\n", m.label, (unsigned)(psramLargest() / 1024));
+      camStatus = String("not enough memory for the ") + m.label + " model - turn off some classes";
+      camSet.cls[i] = false;
+      continue;
+    }
     if (want && !m.det) {
       String p = String("/littlefs") + modelPath(m);
       Log.printf("[cam] loading %s model (internal free %u)\n", m.label, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -427,18 +462,21 @@ void camLoadModels() {
       Log.printf("[cam] unloaded %s model\n", m.label);
     }
   }
-  if (camSet.recog && !camFeat) {
-    Log.println("[cam] loading face recognition model");
-    heap_caps_malloc_extmem_enable(0);
-    camFeat = new FaceFeat((String("/littlefs") + modelPath(FACEID_FILE)).c_str());
-    camFaceDb = new dl::recognition::DataBase(FACE_DB, camFeat->get_feat_len());
-    heap_caps_malloc_extmem_enable(2048);
-    Log.printf("[cam] face recognition ready, %d face photos (internal free %u)\n", camFaceDb->get_num_feats(),
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-  } else if (!camSet.recog && camFeat) {
-    delete camFeat; camFeat = nullptr;
-    delete camFaceDb; camFaceDb = nullptr;
+}
+
+// Crash guard for model loading (like the wake word's): a panic while loading -> next boot skips them.
+void camLoadModelsGuarded() {
+  prefs.begin("billy", false);
+  bool crashed = prefs.getBool("camtry", false) && esp_reset_reason() == ESP_RST_PANIC;
+  if (crashed) {
+    camSafeMode = true;
+    camStatus = "camera models crashed Billy last boot - detection is off. Turn off some classes (or save any camera setting) to try again.";
+    Log.println("!! camera models crashed last boot - not loading them (save a camera setting to retry)");
   }
+  prefs.putBool("camtry", true);
+  prefs.end();
+  camLoadModels();
+  prefs.begin("billy", false); prefs.putBool("camtry", false); prefs.end();
 }
 
 static const char *camNameForId(uint16_t id) {
@@ -645,7 +683,7 @@ String camEnroll(const String &name, const String &notes) {
   camEnrolling = true;
   if (camModelsMissing()) camDownloadModels();
   camApplySettings();
-  camLoadModels();
+  camLoadModelsGuarded();
   String result;
   if (!camFeat || !camModels[FACE_IDX].det) result = "face models aren't available (download failed?)";
   else {
@@ -687,7 +725,7 @@ String camEnroll(const String &name, const String &notes) {
   }
   camEnrolling = false;
   camApplySettings();
-  camLoadModels();
+  camLoadModelsGuarded();
   wakeStart(); camSetDetecting(true);
   return result;
 }
@@ -704,7 +742,7 @@ String camForget(const String &name) {
   }
   savePersonas();
   camApplySettings();
-  camLoadModels();
+  camLoadModelsGuarded();
   wakeStart(); camSetDetecting(true);
   return "ok";
 }
@@ -746,6 +784,8 @@ void camRegisterWeb(WebServer &web) {
     }
     c["score"] = constrain((int)(c["score"] | 60), 20, 95);
     savePersonas();
+    camSafeMode = false;
+    camStatus = "";
     camApplySettings();
     if (camModelsMissing()) camNeedDownload = true;
     web.send(200, "text/plain", "ok");

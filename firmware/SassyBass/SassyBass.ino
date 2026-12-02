@@ -931,10 +931,14 @@ void setup() {
   es7210Init();
 
   static StaticStreamBuffer_t micSB, srSB, playSB;
+#ifdef SASSY_CAMERA
+  size_t micSize = I2S_RATE * 2 * 8;             // 8 s (PSRAM goes to the camera models)
+#else
   size_t micSize = I2S_RATE * 2 * 20;            // 20 s
+#endif
   size_t srSize = I2S_RATE * 4 * 2;              // 2 s stereo
 #ifdef SASSY_CAMERA
-  size_t playSize = API_OUT_RATE * 2 * 30;       // 30 s (camera + models need the PSRAM)
+  size_t playSize = API_OUT_RATE * 2 * 20;       // 20 s (camera + models need the PSRAM)
 #else
   size_t playSize = API_OUT_RATE * 2 * 60;       // 60 s
 #endif
@@ -970,7 +974,7 @@ void setup() {
 #ifdef SASSY_CAMERA
   if (camBegin()) {
     if (camModelsMissing()) camDownloadModels();
-    camLoadModels();          // before the wake engine takes its share of RAM
+    camLoadModelsGuarded();   // before the wake engine takes its share of RAM
     camStartTask();
     printHeap("after camera models");
   }
@@ -1143,7 +1147,7 @@ void loop() {
     if (camNeedDownload || camModelsDirty) {
       wakeStop(); camPauseAndWait();
       if (camNeedDownload) { camNeedDownload = false; camDownloadModels(); }
-      camLoadModels();
+      camLoadModelsGuarded();
       wakeStart(); camSetDetecting(true);
     }
     if (camTrigger && !wakeHeard && !click) {

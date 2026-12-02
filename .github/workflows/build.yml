@@ -104,14 +104,16 @@ jobs:
           cp build-cam/SassyBass.ino.partitions.bin out/SassyBass-cam.partitions.bin
           # Camera detection models (ESP-DL 3.3.11, the version the core links), downloaded by fish on first use
           git clone -q --filter=blob:none --no-checkout https://github.com/espressif/esp-dl /tmp/esp-dl
-          git -C /tmp/esp-dl sparse-checkout set --no-cone /models/pedestrian_detect/models/s3/ /models/cat_detect/models/s3/ /models/dog_detect/models/s3/ /models/human_face_detect/models/s3/
+          git -C /tmp/esp-dl sparse-checkout set --no-cone /models/pedestrian_detect/models/s3/ /models/cat_detect/models/s3/ /models/dog_detect/models/s3/ /models/human_face_detect/models/s3/ /models/human_face_recognition/models/s3/
           git -C /tmp/esp-dl -c advice.detachedHead=false checkout -q aae0ad9
           mkdir -p out/models
           M=/tmp/esp-dl/models
           cp $M/pedestrian_detect/models/s3/pedestrian_detect_pico_s8_v1.espdl out/models/person.espdl
           cp $M/cat_detect/models/s3/espdet_pico_224_224_cat.espdl out/models/cat.espdl
           cp $M/dog_detect/models/s3/espdet_pico_224_224_dog.espdl out/models/dog.espdl
-          cp $M/human_face_detect/models/s3/espdet_pico_224_224_face.espdl out/models/face.espdl
+          cp $M/human_face_detect/models/s3/human_face_detect_msr_s8_v1.espdl out/models/face_msr.espdl
+          cp $M/human_face_detect/models/s3/human_face_detect_mnp_s8_v1.espdl out/models/face_mnp.espdl
+          cp $M/human_face_recognition/models/s3/human_face_feat_mfn_s8_v1.espdl out/models/faceid.espdl
           # Speech models: the core's VAD + a set of English wake words from esp-sr 2.5.3
           # (the esp-sr version arduino-esp32 3.3.12 was built with). See tools/pack_srmodels.py.
           WORDS=$(python3 -c "import sys; sys.path.insert(0,'tools'); import pack_srmodels as p; print(' '.join('/model/wakenet_model/'+w+'/' for w in p.WAKE_WORDS))")

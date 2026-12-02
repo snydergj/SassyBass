@@ -25,6 +25,12 @@
 #include "dl_detect_espdet_postprocessor.hpp"
 #include "dl_detect_pico_postprocessor.hpp"
 #include "dl_image_preprocessor.hpp"
+#include "dl_detect_msr_postprocessor.hpp"
+#include "dl_detect_mnp_postprocessor.hpp"
+#include "dl_feat_base.hpp"
+#include "dl_feat_image_preprocessor.hpp"
+#include "dl_feat_postprocessor.hpp"
+#include "dl_recognition_database.hpp"
 #include "persona.h"
 #include "logtee.h"
 #include "ota.h"
@@ -51,21 +57,93 @@
 #endif
 
 void tcaWrite(uint8_t reg, uint8_t val);
+void wakeStop();
+bool wakeStart();
+bool billyChatting();
 uint8_t tcaRead(uint8_t reg);
 
 // ---------------------------------------------------------------- models
+enum { K_PICO, K_ESPDET, K_FACE };
 struct CamModel {
-  const char *id, *label, *file;
-  bool pico;                       // pedestrian model uses the Pico post-processor, the rest ESPDet
+  const char *id, *label, *file, *file2;
+  int kind;                        // pedestrian = Pico post-processor, dog/cat = ESPDet, face = MSR+MNP (gives eye/nose/mouth points for recognition)
   dl::detect::Detect *det;
 };
 CamModel camModels[] = {
-  {"person", "person", "person.espdl", true,  nullptr},
-  {"dog",    "dog",    "dog.espdl",    false, nullptr},
-  {"cat",    "cat",    "cat.espdl",    false, nullptr},
-  {"face",   "face",   "face.espdl",   false, nullptr},
+  {"person", "person", "person.espdl",   nullptr,          K_PICO,   nullptr},
+  {"dog",    "dog",    "dog.espdl",      nullptr,          K_ESPDET, nullptr},
+  {"cat",    "cat",    "cat.espdl",      nullptr,          K_ESPDET, nullptr},
+  {"face",   "face",   "face_msr.espdl", "face_mnp.espdl", K_FACE,   nullptr},
 };
 const int NUM_CAM_MODELS = sizeof(camModels) / sizeof(camModels[0]);
+const int FACE_IDX = 3;
+#define FACEID_FILE "faceid.espdl"
+#define FACE_DB "/littlefs/faces.db"
+
+static dl::Model *loadModelFile(const char *path) {
+  dl::Model *m = new dl::Model(path, fbs::MODEL_LOCATION_IN_SDCARD);   // "SD card" = any file path (LittleFS here)
+  m->minimize();
+  return m;
+}
+
+// Two-stage face detector from ESP-DL's human_face_detect (MSR finds candidates, MNP refines + 5 landmarks)
+class FaceMSR : public dl::detect::DetectImpl {
+public:
+  FaceMSR(const char *path) {
+    m_model = loadModelFile(path);
+    m_image_preprocessor = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {1, 1, 1}, true);
+    m_postprocessor = new dl::detect::MSRPostprocessor(m_model, m_image_preprocessor, 0.5f, 0.5f, 10,
+      {{8, 8, 9, 9, {{16, 16}, {32, 32}}}, {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
+  }
+};
+class FaceMNP {
+public:
+  dl::Model *m_model;
+  dl::image::ImagePreprocessor *m_pre;
+  dl::detect::MNPPostprocessor *m_post;
+  FaceMNP(const char *path) {
+    m_model = loadModelFile(path);
+    m_pre = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {1, 1, 1}, true);
+    m_post = new dl::detect::MNPPostprocessor(m_model, m_pre, 0.5f, 0.5f, 10, {{1, 1, 0, 0, {{48, 48}}}});
+  }
+  ~FaceMNP() { delete m_model; delete m_pre; delete m_post; }
+  std::list<dl::detect::result_t> &run(const dl::image::img_t &img, std::list<dl::detect::result_t> &cands) {
+    m_post->clear_result();
+    for (auto &c : cands) {
+      int cx = (c.box[0] + c.box[2]) >> 1, cy = (c.box[1] + c.box[3]) >> 1;
+      int side = std::max(c.box[2] - c.box[0], c.box[3] - c.box[1]);
+      c.box[0] = cx - (side >> 1); c.box[1] = cy - (side >> 1);
+      c.box[2] = c.box[0] + side;  c.box[3] = c.box[1] + side;
+      c.limit_box(img.width, img.height);
+      m_pre->preprocess(img, c.box);
+      m_model->run();
+      m_post->postprocess();
+    }
+    m_post->nms();
+    return m_post->get_result(img.width, img.height);
+  }
+};
+class FaceDet : public dl::detect::Detect {
+  FaceMSR m_msr; FaceMNP m_mnp;
+public:
+  FaceDet(const char *p1, const char *p2) : m_msr(p1), m_mnp(p2) {}
+  std::list<dl::detect::result_t> &run(const dl::image::img_t &img) override { return m_mnp.run(img, m_msr.run(img)); }
+  dl::detect::Detect &set_score_thr(float t, int idx) override { if (idx == 0) m_msr.set_score_thr(t); else m_mnp.m_post->set_score_thr(t); return *this; }
+  dl::detect::Detect &set_nms_thr(float t, int idx) override { if (idx == 0) m_msr.set_nms_thr(t); else m_mnp.m_post->set_nms_thr(t); return *this; }
+  dl::Model *get_raw_model(int idx) override { return idx == 0 ? m_msr.get_raw_model() : m_mnp.m_model; }
+};
+
+// Face "fingerprint" model (MobileFaceNet) from ESP-DL's human_face_recognition
+class FaceFeat : public dl::feat::FeatImpl {
+public:
+  FaceFeat(const char *path) {
+    m_model = loadModelFile(path);
+    m_image_preprocessor = new dl::image::FeatImagePreprocessor(m_model, {127.5, 127.5, 127.5}, {127.5, 127.5, 127.5}, true);
+    m_postprocessor = new dl::feat::FeatPostprocessor(m_model);
+  }
+};
+FaceFeat *camFeat = nullptr;
+dl::recognition::DataBase *camFaceDb = nullptr;
 
 class CamDetector : public dl::detect::DetectImpl {
 public:
@@ -84,7 +162,11 @@ public:
   }
 };
 
-static String modelPath(const CamModel &m) { return String("/models/") + m.file; }
+static String modelPath(const char *file) { return String("/models/") + file; }
+static String modelPath(const CamModel &m) { return modelPath(m.file); }
+static bool modelHave(const CamModel &m) {
+  return LittleFS.exists(modelPath(m.file)) && (!m.file2 || LittleFS.exists(modelPath(m.file2)));
+}
 
 // ---------------------------------------------------------------- state
 bool camReady = false;
@@ -100,10 +182,20 @@ volatile float camFps = 0;
 volatile bool camNeedDownload = false;
 String camStatus = "";
 
-struct CamBox { const char *label; float score; int x0, y0, x1, y1; };
+struct CamBox { char label[24]; float score; int x0, y0, x1, y1; };
 CamBox camBoxes[12];
 volatile int camBoxCount = 0;
 volatile uint32_t camBoxesAt = 0;
+
+// Who the camera recognised last (detect task writes, loop reads)
+char camSeenName[24] = "";
+volatile uint32_t camSeenAt = 0;
+volatile bool camEnrolling = false;
+
+// id -> name table for the detect task (never reads personasDoc)
+struct CamIdName { uint16_t id; char name[24]; };
+CamIdName camIdNames[64];
+volatile int camIdCount = 0;
 
 JsonObject camCfg() {
   JsonObject c = personasDoc["camera"];
@@ -118,8 +210,12 @@ JsonObject camCfg() {
     c["vflip"] = false;
     c["hmirror"] = false;
   }
+  if (!c["people"].is<JsonArray>()) c["people"].to<JsonArray>();
+  if (!c["sensor"].is<JsonObject>()) c["sensor"].to<JsonObject>();
+  if (!c["match"].is<int>()) c["match"] = 50;   // face match: % similarity needed
   return c;
 }
+int camPeopleCount() { return camCfg()["people"].size(); }
 
 bool camClassOn(const char *id) {          // loop()/web context only
   for (JsonVariant v : camCfg()["classes"].as<JsonArray>()) if (v == id) return true;
@@ -128,12 +224,29 @@ bool camClassOn(const char *id) {          // loop()/web context only
 
 // Plain copy of the settings for the detect task (it must never touch personasDoc,
 // which the web handlers can rewrite at any time).
-struct CamSettings { bool trigger = true; int score = 60, cooldown = 300, rearm = 20; bool cls[4] = {true, false, false, false}; };
+struct CamSettings { bool trigger = true; int score = 60, cooldown = 300, rearm = 20, match = 50; bool cls[4] = {true, false, false, false};
+                     bool faceTrigger = false, recog = false; };
 volatile CamSettings camSet;
 
+// Face detection is needed for the "face" trigger and for recognising people.
+bool camWantModel(int i) {
+  if (i == FACE_IDX) return camClassOn("face") || camPeopleCount() > 0 || camEnrolling;
+  return camClassOn(camModels[i].id);
+}
+bool camWantRecog() { return camPeopleCount() > 0 || camEnrolling; }
+
+void camNeededFiles(std::vector<String> &out) {
+  for (int i = 0; i < NUM_CAM_MODELS; i++) {
+    if (!camWantModel(i)) continue;
+    out.push_back(camModels[i].file);
+    if (camModels[i].file2) out.push_back(camModels[i].file2);
+  }
+  if (camWantRecog()) out.push_back(FACEID_FILE);
+}
+
 bool camModelsMissing() {
-  for (auto &m : camModels)
-    if (camClassOn(m.id) && !LittleFS.exists(modelPath(m))) return true;
+  std::vector<String> f; camNeededFiles(f);
+  for (auto &n : f) if (!LittleFS.exists(modelPath(n.c_str()))) return true;
   return false;
 }
 
@@ -143,10 +256,12 @@ void camApplySettings();
 bool camDownloadModels() {
   bool ok = true;
   LittleFS.mkdir("/models");
-  for (auto &m : camModels) {
-    if (!camClassOn(m.id) || LittleFS.exists(modelPath(m))) continue;
-    String url = String(MODELS_URL) + m.file;
-    camStatus = String("downloading the ") + m.label + " model...";
+  LittleFS.remove("/models/face.espdl");          // old single-stage face model (1.0.25-1.0.29)
+  std::vector<String> files; camNeededFiles(files);
+  for (auto &file : files) {
+    if (LittleFS.exists(modelPath(file.c_str()))) continue;
+    String url = String(MODELS_URL) + file;
+    camStatus = "downloading " + file + "...";
     Log.printf("[cam] downloading %s\n", url.c_str());
     NetworkClientSecure client; secureClient(client);
     HTTPClient http;
@@ -156,7 +271,7 @@ bool camDownloadModels() {
     int code = http.GET();
     int len = http.getSize();
     if (code != 200) { Log.printf("[cam] model download failed (%d)\n", code); http.end(); ok = false; continue; }
-    String tmp = modelPath(m) + ".part";
+    String tmp = modelPath(file.c_str()) + ".part";
     File f = LittleFS.open(tmp, "w");
     int got = f ? http.writeToStream(&f) : -1;
     if (f) f.close();
@@ -165,8 +280,8 @@ bool camDownloadModels() {
       Log.printf("[cam] model download incomplete (%d of %d bytes)\n", got, len);
       LittleFS.remove(tmp); ok = false; continue;
     }
-    LittleFS.rename(tmp, modelPath(m));
-    Log.printf("[cam] saved %s (%d bytes)\n", m.file, got);
+    LittleFS.rename(tmp, modelPath(file.c_str()));
+    Log.printf("[cam] saved %s (%d bytes)\n", file.c_str(), got);
   }
   camStatus = ok ? "" : "model download failed - will retry";
   camApplySettings();
@@ -187,13 +302,36 @@ void camApplySettings() {
   camSet.score = c["score"] | 60;
   camSet.cooldown = c["cooldown"] | 300;
   camSet.rearm = c["rearm"] | 20;
+  camSet.match = c["match"] | 50;
   for (int i = 0; i < NUM_CAM_MODELS; i++)
-    camSet.cls[i] = camClassOn(camModels[i].id) && LittleFS.exists(modelPath(camModels[i]));
+    camSet.cls[i] = camWantModel(i) && modelHave(camModels[i]);
+  camSet.faceTrigger = camClassOn("face");
+  camSet.recog = camWantRecog() && LittleFS.exists(modelPath(FACEID_FILE));
+  // id -> name table for the detect task
+  int n = 0;
+  for (JsonObject p : c["people"].as<JsonArray>())
+    for (JsonVariant id : p["ids"].as<JsonArray>())
+      if (n < 64) { camIdNames[n].id = id.as<int>(); strlcpy(camIdNames[n].name, p["name"] | "someone", 24); n++; }
+  camIdCount = n;
   camModelsDirty = true;
   sensor_t *s = esp_camera_sensor_get();
   if (!s) return;
   s->set_vflip(s, (c["vflip"] | false) ? 1 : 0);
   s->set_hmirror(s, (c["hmirror"] | false) ? 1 : 0);
+  JsonObject q = c["sensor"];
+  s->set_brightness(s, q["brightness"] | 0);
+  s->set_contrast(s, q["contrast"] | 0);
+  s->set_saturation(s, q["saturation"] | 0);
+  s->set_special_effect(s, q["effect"] | 0);
+  s->set_whitebal(s, (q["awb"] | true) ? 1 : 0);
+  s->set_wb_mode(s, q["wb_mode"] | 0);
+  s->set_exposure_ctrl(s, (q["aec"] | true) ? 1 : 0);
+  s->set_ae_level(s, q["ae_level"] | 0);
+  s->set_aec_value(s, q["aec_value"] | 300);
+  s->set_gain_ctrl(s, (q["agc"] | true) ? 1 : 0);
+  s->set_agc_gain(s, q["agc_gain"] | 0);
+  s->set_gainceiling(s, (gainceiling_t)(q["gainceiling"] | 2));
+  s->set_lenc(s, (q["lenc"] | true) ? 1 : 0);
 }
 
 bool camBegin() {
@@ -280,7 +418,8 @@ void camLoadModels() {
       String p = String("/littlefs") + modelPath(m);
       Log.printf("[cam] loading %s model (internal free %u)\n", m.label, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
       heap_caps_malloc_extmem_enable(0);      // the model's hundreds of small objects -> PSRAM, not internal RAM
-      m.det = new CamDetector(p.c_str(), m.pico);
+      if (m.kind == K_FACE) m.det = new FaceDet(p.c_str(), (String("/littlefs") + modelPath(m.file2)).c_str());
+      else m.det = new CamDetector(p.c_str(), m.kind == K_PICO);
       heap_caps_malloc_extmem_enable(2048);
       Log.printf("[cam] %s model loaded (internal free %u)\n", m.label, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     } else if (!want && m.det) {
@@ -288,6 +427,37 @@ void camLoadModels() {
       Log.printf("[cam] unloaded %s model\n", m.label);
     }
   }
+  if (camSet.recog && !camFeat) {
+    Log.println("[cam] loading face recognition model");
+    heap_caps_malloc_extmem_enable(0);
+    camFeat = new FaceFeat((String("/littlefs") + modelPath(FACEID_FILE)).c_str());
+    camFaceDb = new dl::recognition::DataBase(FACE_DB, camFeat->get_feat_len());
+    heap_caps_malloc_extmem_enable(2048);
+    Log.printf("[cam] face recognition ready, %d face photos (internal free %u)\n", camFaceDb->get_num_feats(),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  } else if (!camSet.recog && camFeat) {
+    delete camFeat; camFeat = nullptr;
+    delete camFaceDb; camFaceDb = nullptr;
+  }
+}
+
+static const char *camNameForId(uint16_t id) {
+  int n = camIdCount;
+  for (int i = 0; i < n; i++) if (camIdNames[i].id == id) return camIdNames[i].name;
+  return nullptr;
+}
+
+// Identify the biggest face in a detection result. Returns name or nullptr.
+static const char *camRecognize(const dl::image::img_t &img, const std::list<dl::detect::result_t> &faces, float *sim = nullptr) {
+  if (!camFeat || !camFaceDb || faces.empty() || camFaceDb->get_num_feats() == 0) return nullptr;
+  auto big = std::max_element(faces.begin(), faces.end(),
+                              [](const dl::detect::result_t &a, const dl::detect::result_t &b) { return a.box_area() < b.box_area(); });
+  if (big->keypoint.size() < 10) return nullptr;
+  auto *feat = camFeat->run(img, big->keypoint);
+  auto res = camFaceDb->query_feat(feat, camSet.match / 100.0f, 1);
+  if (res.empty()) return nullptr;
+  if (sim) *sim = res[0].similarity;
+  return camNameForId(res[0].id);
 }
 
 static void camDetectTask(void *) {
@@ -323,13 +493,27 @@ static void camDetectTask(void *) {
     float thr = camSet.score / 100.0f;
     CamBox boxes[12]; int nb = 0;
     const char *best = nullptr; float bestScore = 0;
-    for (auto &m : camModels) {
+    static uint32_t lastRecog = 0;
+    for (int i = 0; i < NUM_CAM_MODELS; i++) {
+      CamModel &m = camModels[i];
       if (!m.det || !camDetectAllowed) continue;
       auto &res = m.det->run(img);
+      const char *who = nullptr;
+      if (m.kind == K_FACE && camSet.recog && !res.empty() && millis() - lastRecog > 700) {
+        lastRecog = millis();
+        float sim = 0;
+        who = camRecognize(img, res, &sim);
+        if (who) { strlcpy(camSeenName, who, sizeof camSeenName); camSeenAt = millis(); }
+      }
       for (auto &r : res) {
         if (r.score < thr || r.box.size() < 4) continue;
-        if (nb < 12) boxes[nb++] = {m.label, r.score, r.box[0], r.box[1], r.box[2], r.box[3]};
-        if (r.score > bestScore) { bestScore = r.score; best = m.label; }
+        if (nb < 12) {
+          CamBox &b = boxes[nb++];
+          strlcpy(b.label, (m.kind == K_FACE && who && res.size() == 1) ? who : m.label, sizeof b.label);
+          b.score = r.score; b.x0 = r.box[0]; b.y0 = r.box[1]; b.x1 = r.box[2]; b.y1 = r.box[3];
+        }
+        bool counts = m.kind != K_FACE || camSet.faceTrigger;   // face model may only be running for recognition
+        if (counts && r.score > bestScore) { bestScore = r.score; best = m.label; }
       }
     }
     camInferring = false;
@@ -363,6 +547,69 @@ void camSetDetecting(bool on) {
 }
 void camChatEnded() { camLastChatEnd = millis(); camDisarm = true; }
 
+// ---------------------------------------------------------------- Gemini helpers
+static String camPersonNotes(const char *name) {
+  for (JsonObject p : camCfg()["people"].as<JsonArray>())
+    if (strcasecmp(p["name"] | "", name) == 0) return p["notes"] | "";
+  return "";
+}
+
+// What Billy is told when the camera wakes him.
+String camGreeting(const char *what, bool snapshot) {
+  String w = strcmp(what, "face") == 0 ? "person" : what;
+  String who = (millis() - camSeenAt < 6000 && camSeenName[0]) ? String(camSeenName) : String("");
+  String s = "(Your camera just spotted ";
+  if (who.length()) {
+    s += who + " - you recognise them";
+    String n = camPersonNotes(who.c_str());
+    if (n.length()) s += " (" + n + ")";
+    s += ". Greet " + who + " by name in one short sentence, in character, personalised to what you know about them";
+  } else {
+    s += "a " + w + " in front of you" + (w == "person" ? String("") : String(" - an animal, so talk to it like you would a pet")) +
+         ". Nobody said anything yet. Greet them in one short sentence, in character";
+  }
+  if (snapshot) s += ", and you can comment on something you see in the picture";
+  return s + ".)";
+}
+
+// Called by the look tool during a chat (detect task is paused then): who's in frame right now?
+String camWhoIsHere() {
+  if (!camFeat || !camModels[FACE_IDX].det || !camReady) return "";
+  uint8_t *frame = (uint8_t *)ps_malloc(320 * 240 * 2);
+  if (!frame) return "";
+  int w = 0, h = 0;
+  if (xSemaphoreTake(camMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (fb && fb->format == PIXFORMAT_RGB565 && fb->len <= 320 * 240 * 2) { memcpy(frame, fb->buf, fb->len); w = fb->width; h = fb->height; }
+    if (fb) esp_camera_fb_return(fb);
+    xSemaphoreGive(camMutex);
+  }
+  String out;
+  if (w) {
+    dl::image::img_t img = {frame, (uint16_t)w, (uint16_t)h, dl::image::DL_IMAGE_PIX_TYPE_RGB565BE};
+    auto &faces = camModels[FACE_IDX].det->run(img);
+    const char *who = camRecognize(img, faces);
+    if (who) out = who;
+  }
+  free(frame);
+  return out;
+}
+
+// Added to the system instructions so Gemini knows the people Billy can recognise.
+String camPeopleInstructions() {
+  JsonArray ps = camCfg()["people"];
+  if (ps.size() == 0) return "";
+  String s = "\n\nPeople your camera can recognise (when the camera or the look tool tells you one of them is here, "
+             "use their name and what you know about them):\n";
+  for (JsonObject p : ps) {
+    s += String("- ") + (p["name"] | "someone");
+    String n = p["notes"] | "";
+    if (n.length()) s += ": " + n;
+    s += "\n";
+  }
+  return s;
+}
+
 // ---------------------------------------------------------------- web
 String camBoxesJson() {
   String s = "[";
@@ -385,8 +632,81 @@ void camStateJson(JsonObject o) {
   JsonArray ms = o["models"].to<JsonArray>();
   for (auto &m : camModels) {
     JsonObject x = ms.add<JsonObject>();
-    x["id"] = m.id; x["have"] = LittleFS.exists(modelPath(m)); x["loaded"] = m.det != nullptr;
+    x["id"] = m.id; x["have"] = modelHave(m); x["loaded"] = m.det != nullptr;
   }
+  o["recog"] = camFeat != nullptr;
+  o["seen"] = (millis() - camSeenAt < 5000) ? camSeenName : "";
+}
+
+// Enroll the biggest face in view as `name`. Runs in loop() context (web handler).
+String camEnroll(const String &name, const String &notes) {
+  if (billyChatting()) return "Billy is chatting - try again when he's done";
+  wakeStop(); camPauseAndWait();
+  camEnrolling = true;
+  if (camModelsMissing()) camDownloadModels();
+  camApplySettings();
+  camLoadModels();
+  String result;
+  if (!camFeat || !camModels[FACE_IDX].det) result = "face models aren't available (download failed?)";
+  else {
+    uint8_t *frame = (uint8_t *)ps_malloc(320 * 240 * 2);
+    int w = 0, h = 0;
+    if (frame && xSemaphoreTake(camMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
+      camera_fb_t *fb = esp_camera_fb_get(); if (fb) esp_camera_fb_return(fb);   // drop the stale frame
+      fb = esp_camera_fb_get();
+      if (fb && fb->format == PIXFORMAT_RGB565 && fb->len <= 320 * 240 * 2) { memcpy(frame, fb->buf, fb->len); w = fb->width; h = fb->height; }
+      if (fb) esp_camera_fb_return(fb);
+      xSemaphoreGive(camMutex);
+    }
+    if (!w) result = "couldn't grab a camera frame";
+    else {
+      dl::image::img_t img = {frame, (uint16_t)w, (uint16_t)h, dl::image::DL_IMAGE_PIX_TYPE_RGB565BE};
+      auto &faces = camModels[FACE_IDX].det->run(img);
+      if (faces.empty()) result = "no face found - look straight at Billy in good light, 2-4 feet away";
+      else {
+        auto big = std::max_element(faces.begin(), faces.end(),
+          [](const dl::detect::result_t &a, const dl::detect::result_t &b) { return a.box_area() < b.box_area(); });
+        auto *feat = camFeat->run(img, big->keypoint);
+        if (camFaceDb->enroll_feat(feat) != ESP_OK) result = "couldn't save the face";
+        else {
+          auto q = camFaceDb->query_feat(feat, 0.9f, 1);
+          int id = q.empty() ? camFaceDb->get_num_feats() : q[0].id;
+          JsonArray ps = camCfg()["people"];
+          JsonObject person;
+          for (JsonObject p : ps) if (name.equalsIgnoreCase(p["name"] | "")) person = p;
+          if (person.isNull()) { person = ps.add<JsonObject>(); person["name"] = name; person["ids"].to<JsonArray>(); }
+          if (notes.length()) person["notes"] = notes;
+          person["ids"].add(id);
+          savePersonas();
+          result = "ok";
+          Log.printf("[cam] enrolled %s (face #%d, %u photos)\n", name.c_str(), id, (unsigned)person["ids"].size());
+        }
+      }
+    }
+    free(frame);
+  }
+  camEnrolling = false;
+  camApplySettings();
+  camLoadModels();
+  wakeStart(); camSetDetecting(true);
+  return result;
+}
+
+String camForget(const String &name) {
+  wakeStop(); camPauseAndWait();
+  JsonArray ps = camCfg()["people"];
+  for (size_t i = 0; i < ps.size(); i++) {
+    JsonObject p = ps[i];
+    if (!name.equalsIgnoreCase(p["name"] | "")) continue;
+    if (camFaceDb) for (JsonVariant id : p["ids"].as<JsonArray>()) camFaceDb->delete_feat(id.as<int>());
+    ps.remove(i);
+    break;
+  }
+  savePersonas();
+  camApplySettings();
+  camLoadModels();
+  wakeStart(); camSetDetecting(true);
+  return "ok";
 }
 
 void camRegisterWeb(WebServer &web) {
@@ -413,8 +733,12 @@ void camRegisterWeb(WebServer &web) {
     JsonObject c = camCfg();
     for (const char *k : {"trigger", "snapshot", "vflip", "hmirror"})
       if (in[k].is<bool>()) c[k] = in[k].as<bool>();
-    for (const char *k : {"score", "cooldown", "rearm"})
+    for (const char *k : {"score", "cooldown", "rearm", "match"})
       if (in[k].is<int>()) c[k] = in[k].as<int>();
+    if (in["sensor"].is<JsonObject>()) {
+      JsonObject q = c["sensor"];
+      for (JsonPair kv : in["sensor"].as<JsonObject>()) q[kv.key()] = kv.value();
+    }
     if (in["classes"].is<JsonArray>()) {
       JsonArray a = c["classes"].to<JsonArray>();
       for (JsonVariant v : in["classes"].as<JsonArray>())
@@ -424,6 +748,27 @@ void camRegisterWeb(WebServer &web) {
     savePersonas();
     camApplySettings();
     if (camModelsMissing()) camNeedDownload = true;
+    web.send(200, "text/plain", "ok");
+  });
+  web.on("/api/cam/enroll", HTTP_POST, [&web] {
+    PDoc in;
+    if (deserializeJson(in, web.arg("plain"))) { web.send(400, "text/plain", "bad json"); return; }
+    String name = in["name"] | ""; name.trim();
+    if (name.isEmpty() || name.length() > 23) { web.send(400, "text/plain", "enter a name (up to 23 letters)"); return; }
+    String r = camEnroll(name, in["notes"] | "");
+    web.send(r == "ok" ? 200 : 400, "text/plain", r);
+  });
+  web.on("/api/cam/forget", HTTP_POST, [&web] {
+    PDoc in;
+    if (deserializeJson(in, web.arg("plain"))) { web.send(400, "text/plain", "bad json"); return; }
+    web.send(200, "text/plain", camForget(in["name"] | ""));
+  });
+  web.on("/api/cam/notes", HTTP_POST, [&web] {
+    PDoc in;
+    if (deserializeJson(in, web.arg("plain"))) { web.send(400, "text/plain", "bad json"); return; }
+    for (JsonObject p : camCfg()["people"].as<JsonArray>())
+      if (String(in["name"] | "").equalsIgnoreCase(p["name"] | "")) p["notes"] = in["notes"] | "";
+    savePersonas();
     web.send(200, "text/plain", "ok");
   });
 }

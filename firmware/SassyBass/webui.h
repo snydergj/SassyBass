@@ -86,6 +86,28 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
   <div class="hint" id="camhint"></div>
   <div class="row" style="margin-top:8px"><label class="row" style="color:var(--ink)"><input type="checkbox" id="c_vflip" style="width:auto;flex:0 0 auto;margin-right:8px">Flip</label>
   <label class="row" style="color:var(--ink)"><input type="checkbox" id="c_hmirror" style="width:auto;flex:0 0 auto;margin-right:8px">Mirror</label></div></div>
+ <div class="card"><h2>People Billy knows</h2>
+  <div id="people"></div>
+  <label>Name</label><input id="pp_name" placeholder="e.g. Mike" maxlength="23">
+  <label>What Billy should know about them</label><textarea id="pp_notes" rows="2" placeholder="e.g. my buddy, airline pilot, flies 737s, loves the Cowboys"></textarea>
+  <div class="row" style="margin-top:8px"><button class="b" id="pp_add">Capture face</button></div>
+  <div class="hint">Stand 2-4 feet away, look straight at Billy in good light, then tap Capture. Capture 3-5 times per person (slightly different angles) for better recognition. Faces stay on Billy; only the name and notes go to Gemini.</div>
+  <div class="trait"><span>Match strictness</span><input type="range" id="c_match" min="30" max="80"><b id="c_matchv"></b></div>
+  <div class="hint">Higher = fewer mix-ups but may not recognise people as easily. Names show on the face box in the live view.</div></div>
+ <div class="card"><h2>Picture</h2>
+  <div class="trait"><span>Brightness</span><input type="range" class="sen" data-k="brightness" min="-2" max="2"><b></b></div>
+  <div class="trait"><span>Contrast</span><input type="range" class="sen" data-k="contrast" min="-2" max="2"><b></b></div>
+  <div class="trait"><span>Saturation</span><input type="range" class="sen" data-k="saturation" min="-2" max="2"><b></b></div>
+  <div class="trait"><span>Exposure level</span><input type="range" class="sen" data-k="ae_level" min="-2" max="2"><b></b></div>
+  <div class="trait"><span>Gain ceiling</span><input type="range" class="sen" data-k="gainceiling" min="0" max="6"><b></b></div>
+  <label>White balance</label><select class="sen" data-k="wb_mode"><option value="0">Auto</option><option value="1">Sunny</option><option value="2">Cloudy</option><option value="3">Office</option><option value="4">Home</option></select>
+  <label>Effect</label><select class="sen" data-k="effect"><option value="0">None</option><option value="1">Negative</option><option value="2">Grayscale</option><option value="3">Red tint</option><option value="4">Green tint</option><option value="5">Blue tint</option><option value="6">Sepia</option></select>
+  <div class="row" style="margin-top:10px;flex-wrap:wrap">
+   <label class="row" style="color:var(--ink)"><input type="checkbox" class="sen" data-k="awb" style="width:auto;flex:0 0 auto;margin-right:6px">Auto white balance</label>
+   <label class="row" style="color:var(--ink)"><input type="checkbox" class="sen" data-k="aec" style="width:auto;flex:0 0 auto;margin-right:6px">Auto exposure</label>
+   <label class="row" style="color:var(--ink)"><input type="checkbox" class="sen" data-k="agc" style="width:auto;flex:0 0 auto;margin-right:6px">Auto gain</label>
+   <label class="row" style="color:var(--ink)"><input type="checkbox" class="sen" data-k="lenc" style="width:auto;flex:0 0 auto;margin-right:6px">Lens correction</label></div>
+  <div class="row" style="margin-top:8px"><button class="s" id="sen_reset">Reset picture settings</button></div></div>
  <div class="card"><h2>Wake Billy when the camera sees...</h2>
   <label class="row" style="color:var(--ink);font-size:1em"><input type="checkbox" id="c_trigger" style="width:auto;flex:0 0 auto;transform:scale(1.3);margin-right:10px">Camera wake-up on</label>
   <div id="camclasses" style="margin-top:8px"></div>
@@ -144,15 +166,25 @@ const CAMCLS=[["person","Person"],["dog","Dog"],["cat","Cat"],["face","Face (clo
 function camRender(){const C=S.cam;if(!C)return;$("#camnav").style.display="";const c=C.cfg;
  if(!camCfgShown){camCfgShown=true;$("#camclasses").innerHTML=CAMCLS.map(x=>`<label class="row" style="color:var(--ink);margin:6px 0"><input type="checkbox" class="ccls" value="${x[0]}" style="width:auto;flex:0 0 auto;margin-right:10px">${x[1]}</label>`).join("");
   document.querySelectorAll(".ccls").forEach(e=>e.onchange=camSave);
-  ["c_trigger","c_snapshot","c_vflip","c_hmirror","c_cooldown","c_rearm","c_score"].forEach(id=>$("#"+id).onchange=camSave);
-  $("#c_score").oninput=e=>$("#c_scorev").textContent=e.target.value+"%"}
+  ["c_trigger","c_snapshot","c_vflip","c_hmirror","c_cooldown","c_rearm","c_score","c_match"].forEach(id=>$("#"+id).onchange=camSave);
+  $("#c_score").oninput=e=>$("#c_scorev").textContent=e.target.value+"%";$("#c_match").oninput=e=>$("#c_matchv").textContent=e.target.value+"%";
+  document.querySelectorAll(".sen").forEach(e=>{e.onchange=camSensorSave;if(e.type=="range")e.oninput=()=>e.nextElementSibling.textContent=e.value});
+  $("#sen_reset").onclick=async()=>{await api("/api/cam",{sensor:{brightness:0,contrast:0,saturation:0,ae_level:0,gainceiling:2,wb_mode:0,effect:0,awb:true,aec:true,agc:true,lenc:true}});toast("Picture reset");camCfgShown=false;load()};
+  $("#pp_add").onclick=async()=>{const n=$("#pp_name").value.trim();if(!n)return toast("Enter a name first");$("#pp_add").disabled=true;$("#pp_add").textContent="Looking...";
+   try{await api("/api/cam/enroll",{name:n,notes:$("#pp_notes").value.trim()});toast("Got "+n+"'s face");}catch(e){toast(e.message)}$("#pp_add").disabled=false;$("#pp_add").textContent="Capture face";load()}}
  $("#c_trigger").checked=c.trigger;$("#c_snapshot").checked=c.snapshot;$("#c_vflip").checked=c.vflip;$("#c_hmirror").checked=c.hmirror;
- $("#c_score").value=c.score;$("#c_scorev").textContent=c.score+"%";$("#c_cooldown").value=c.cooldown;$("#c_rearm").value=c.rearm;
+ $("#c_score").value=c.score;$("#c_scorev").textContent=c.score+"%";$("#c_match").value=c.match||50;$("#c_matchv").textContent=(c.match||50)+"%";
+ const q=c.sensor||{},def={brightness:0,contrast:0,saturation:0,ae_level:0,gainceiling:2,wb_mode:0,effect:0,awb:true,aec:true,agc:true,lenc:true};
+ document.querySelectorAll(".sen").forEach(e=>{const v=q[e.dataset.k]??def[e.dataset.k];if(e.type=="checkbox")e.checked=!!v;else{e.value=v;if(e.type=="range")e.nextElementSibling.textContent=v}});
+ $("#people").innerHTML=(c.people||[]).map(p=>`<div class="row" style="align-items:center;margin:6px 0"><b style="flex:0 0 auto">${esc(p.name)}</b><span class="hint" style="flex:1;margin:0 8px">${(p.ids||[]).length} photo(s)${p.notes?" · "+esc(p.notes):""}</span><button class="s" style="flex:0 0 auto" onclick="camForget('${esc(p.name).replace(/'/g,"\\'")}')">Forget</button></div>`).join("")||'<div class="hint">Nobody yet.</div>';$("#c_cooldown").value=c.cooldown;$("#c_rearm").value=c.rearm;
  document.querySelectorAll(".ccls").forEach(e=>e.checked=c.classes.includes(e.value));
  $("#cammodels").textContent=C.status||("Models: "+C.models.filter(m=>m.loaded).map(m=>m.id).join(", ")||"none loaded");
  $("#camhint").textContent=`${C.sensor} · `+(C.detecting?"detection running":"detection paused while Billy is chatting")}
+function esc(s){return String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+async function camForget(n){if(!confirm("Forget "+n+"?"))return;await api("/api/cam/forget",{name:n});toast("Forgot "+n);load()}
+async function camSensorSave(){const o={};document.querySelectorAll(".sen").forEach(e=>o[e.dataset.k]=e.type=="checkbox"?e.checked:+e.value);await api("/api/cam",{sensor:o})}
 async function camSave(){const cls=[...document.querySelectorAll(".ccls")].filter(e=>e.checked).map(e=>e.value);
- await api("/api/cam",{trigger:$("#c_trigger").checked,snapshot:$("#c_snapshot").checked,vflip:$("#c_vflip").checked,hmirror:$("#c_hmirror").checked,score:+$("#c_score").value,cooldown:+$("#c_cooldown").value,rearm:+$("#c_rearm").value,classes:cls});toast("Camera settings saved");load()}
+ await api("/api/cam",{trigger:$("#c_trigger").checked,snapshot:$("#c_snapshot").checked,vflip:$("#c_vflip").checked,hmirror:$("#c_hmirror").checked,score:+$("#c_score").value,match:+$("#c_match").value,cooldown:+$("#c_cooldown").value,rearm:+$("#c_rearm").value,classes:cls});toast("Camera settings saved");load()}
 async function camLoop(){if(camOn)return;camOn=true;let n=0,t0=Date.now();
  while($("#camera").classList.contains("on")){try{const r=await fetch("/cam.jpg?t="+Date.now());if(r.status==503){$("#camfps").textContent="paused while chatting";await new Promise(x=>setTimeout(x,1500));continue}if(r.ok){const det=JSON.parse(r.headers.get("X-Det")||"[]");const b=await r.blob();const u=URL.createObjectURL(b);const im=$("#camimg");
    await new Promise(res=>{im.onload=res;im.onerror=res;im.src=u});URL.revokeObjectURL(u);camDraw(det);n++;if(Date.now()-t0>2000){$("#camfps").textContent=(n*1000/(Date.now()-t0)).toFixed(1)+" fps";n=0;t0=Date.now()}}}catch(e){}

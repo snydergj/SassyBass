@@ -509,7 +509,10 @@ String runTool(const String &name, const char *callJson) {
     if (!camSnapshotB64(b64)) return "your camera isn't working right now";
     ws.sendText("{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\"" + b64 + "\"}}}");
     Log.printf("[cam] sent Gemini a %u-byte snapshot\n", (unsigned)(b64.length() * 3 / 4));
-    return "the current camera picture was just sent to you as video input; answer from what you see in it";
+    String who = camWhoIsHere();
+    if (who.length()) Log.printf("[cam] recognised %s\n", who.c_str());
+    return "the current camera picture was just sent to you as video input; answer from what you see in it" +
+           (who.length() ? ". Face recognition says the person in front of you is " + who + "." : String(""));
   }
 #endif
   if (name == "get_weather") {
@@ -617,7 +620,11 @@ void sendSetup() {
                "\"responseModalities\":[\"AUDIO\"],"
                "\"speechConfig\":{\"voiceConfig\":{\"prebuiltVoiceConfig\":{\"voiceName\":\"" + jsonEscape(activeVoice().c_str()) + "\"}}}"
              "},"
-             "\"systemInstruction\":{\"parts\":[{\"text\":\"" + jsonEscape(buildInstructions().c_str()) + "\"}]},"
+             "\"systemInstruction\":{\"parts\":[{\"text\":\"" + jsonEscape((buildInstructions()
+#ifdef SASSY_CAMERA
+                                   + camPeopleInstructions()
+#endif
+                                   ).c_str()) + "\"}]},"
              "\"inputAudioTranscription\":{},"
              "\"outputAudioTranscription\":{},"
              "\"sessionResumption\":{" + (resuming && resumeHandle.length() ? "\"handle\":\"" + jsonEscape(resumeHandle.c_str()) + "\"" : String()) + "},"
@@ -892,6 +899,8 @@ bool setWakeWord(const String &id) {
   return true;
 }
 
+bool billyChatting() { return mode == CHATTING; }
+
 // ---------------------------------------------------------------- setup
 void setup() {
   Serial.begin(115200);
@@ -1140,12 +1149,8 @@ void loop() {
     if (camTrigger && !wakeHeard && !click) {
       const char *what = (const char *)camTrigger;
       camTrigger = nullptr;
-      String w = strcmp(what, "face") == 0 ? "person" : what;
-      pendingGreeting = "(Your camera just spotted a " + w + " in front of you" +
-        (w == "person" ? String("") : String(" - an animal, so talk to it like you would a pet")) +
-        ". Nobody said anything yet. Greet them in one short sentence, in character" +
-        (camCfg()["snapshot"] | true ? String(", and you can comment on something you see in the picture") : String("")) + ".)";
       pendingSnapshot = camCfg()["snapshot"] | true;
+      pendingGreeting = camGreeting(what, pendingSnapshot);
       startChat();
     }
 #endif

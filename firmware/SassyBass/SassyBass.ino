@@ -282,6 +282,8 @@ bool wakeStart() {
   String want = personasDoc["wake"] | DEFAULT_WAKE;
   if (!wakeModelInstalled(want)) want = cfg->wakenet_model_name ? cfg->wakenet_model_name : DEFAULT_WAKE;
   cfg->wakenet_model_name = strdup(want.c_str());   // tiny leak per start if the lib doesn't free it - fine
+  cfg->wakenet_model_name_2 = nullptr;              // init picks a 2nd wake word by default (was loading Alexa too)
+  cfg->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;   // keep internal RAM free for TLS / camera
   activeWake = want;
   afe = esp_afe_handle_from_config(cfg);
   afeData = afe ? afe->create_from_config(cfg) : nullptr;
@@ -889,6 +891,9 @@ void setup() {
   pinMode(BOOT_BTN_PIN, INPUT_PULLUP);
   setLed(20, 20, 20);
   if (!psramFound()) Log.println("!! PSRAM not enabled - set Tools > PSRAM > OPI PSRAM");
+#ifdef SASSY_CAMERA
+  heap_caps_malloc_extmem_enable(2048);   // mallocs over 2 KB go to PSRAM: internal RAM is the tight spot with the camera
+#endif
 
   loadSettings();
   storageBegin();
@@ -946,7 +951,9 @@ void setup() {
 #ifdef SASSY_CAMERA
   if (camBegin()) {
     if (camModelsMissing()) camDownloadModels();
+    camLoadModels();          // before the wake engine takes its share of RAM
     camStartTask();
+    printHeap("after camera models");
   }
 #endif                                    // reboots if a newer release was installed
   startWakeRecognizer();                               // after the update check so it has RAM to itself
@@ -1104,10 +1111,10 @@ void loop() {
       wakeStart();
     }
 #ifdef SASSY_CAMERA
-    if (camNeedDownload) {
-      camNeedDownload = false;
-      wakeStop(); camSetDetecting(false);
-      camDownloadModels();
+    if (camNeedDownload || camModelsDirty) {
+      wakeStop(); camPauseAndWait();
+      if (camNeedDownload) { camNeedDownload = false; camDownloadModels(); }
+      camLoadModels();
       wakeStart(); camSetDetecting(true);
     }
     if (camTrigger && !wakeHeard && !click) {

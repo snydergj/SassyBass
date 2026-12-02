@@ -260,13 +260,24 @@ bool camSnapshotB64(String &out) {
 }
 
 // ---------------------------------------------------------------- detection task
-static void camLoadModels() {
+volatile bool camInferring = false;
+
+// Pause detection and wait for the current inference to finish (before (un)loading models).
+void camPauseAndWait() {
+  camDetectAllowed = false;
+  for (int i = 0; i < 100 && camInferring; i++) delay(20);
+}
+
+// Only from loop()/setup() with detection paused and the wake engine stopped:
+// opening a model file needs internal RAM the wake engine otherwise holds.
+void camLoadModels() {
+  camModelsDirty = false;
   for (int i = 0; i < NUM_CAM_MODELS; i++) {
     CamModel &m = camModels[i];
     bool want = camSet.cls[i];
     if (want && !m.det) {
       String p = String("/littlefs") + modelPath(m);
-      Log.printf("[cam] loading %s model\n", m.label);
+      Log.printf("[cam] loading %s model (internal free %u)\n", m.label, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
       m.det = new CamDetector(p.c_str(), m.pico);
     } else if (!want && m.det) {
       delete m.det; m.det = nullptr;
@@ -285,11 +296,12 @@ static void camDetectTask(void *) {
     bool trig = camSet.trigger;
     bool viewer = millis() - camLastViewer < 4000;
     if (!camDetectAllowed || (!trig && !viewer)) { camBoxCount = 0; vTaskDelay(pdMS_TO_TICKS(250)); continue; }
-    if (camModelsDirty) { camModelsDirty = false; camLoadModels(); }
 
+    if (camModelsDirty) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }   // loop() is about to reload
+    camInferring = true;
     bool any = false;
     for (auto &m : camModels) if (m.det) any = true;
-    if (!any) { vTaskDelay(pdMS_TO_TICKS(500)); continue; }
+    if (!any || !camDetectAllowed) { camInferring = false; vTaskDelay(pdMS_TO_TICKS(500)); continue; }
 
     // copy the frame out so the live view isn't blocked while the models run
     int w = 0, h = 0;
@@ -301,7 +313,7 @@ static void camDetectTask(void *) {
       if (fb) esp_camera_fb_return(fb);
       xSemaphoreGive(camMutex);
     }
-    if (!w) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
+    if (!w) { camInferring = false; vTaskDelay(pdMS_TO_TICKS(200)); continue; }
 
     dl::image::img_t img = {frame, (uint16_t)w, (uint16_t)h, dl::image::DL_IMAGE_PIX_TYPE_RGB565BE};
     float thr = camSet.score / 100.0f;
@@ -316,6 +328,7 @@ static void camDetectTask(void *) {
         if (r.score > bestScore) { bestScore = r.score; best = m.label; }
       }
     }
+    camInferring = false;
     memcpy(camBoxes, boxes, sizeof(CamBox) * nb);
     camBoxCount = nb; camBoxesAt = millis();
     nFps++;

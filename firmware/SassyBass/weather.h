@@ -75,10 +75,10 @@ WeatherPlace geocode(String query) {
   if (comma > 0) { name = query.substring(0, comma); hint = query.substring(comma + 1); name.trim(); hint.trim(); }
   if (const char *full = usStateName(hint)) hint = full;
 
-  JsonDocument filter;
+  PDoc filter;
   JsonObject f = filter["results"].add<JsonObject>();
   for (const char *k : {"name", "latitude", "longitude", "admin1", "country", "country_code"}) f[k] = true;
-  JsonDocument doc;
+  PDoc doc;
   bool isZip = name.length() >= 4 && strspn(name.c_str(), "0123456789- ") == name.length();
   String url = "http://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name=" + urlEncode(name);
   if (isZip) url += "&countryCode=US";
@@ -105,7 +105,7 @@ WeatherPlace geocode(String query) {
 // Rough location from the public IP address (only used when no location is set).
 WeatherPlace ipLocation() {
   WeatherPlace p;
-  JsonDocument doc;
+  PDoc doc;
   if (!httpGetJson("http://ip-api.com/json/?fields=status,city,regionName,lat,lon", doc)) return p;
   if (String(doc["status"] | "") != "success") return p;
   p.lat = doc["lat"]; p.lon = doc["lon"];
@@ -210,7 +210,7 @@ String getWeather(const String &when, const String &placeQuery) {
     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max"
     "&timezone=auto&forecast_days=7" +
     (F ? "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch" : "&wind_speed_unit=kmh");
-  JsonDocument doc;
+  PDoc doc;
   if (!httpGetJson(url, doc)) return "the weather service didn't answer; tell the user to try again in a minute";
 
   const char *deg = F ? "F" : "C", *spd = F ? "mph" : "km/h";

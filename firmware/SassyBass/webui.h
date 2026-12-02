@@ -224,7 +224,7 @@ void registerWebApi() {
   web.on("/", HTTP_GET, [] { web.send_P(200, "text/html", WEB_PAGE); });
 
   web.on("/api/state", HTTP_GET, [] {
-    JsonDocument d;
+    PDoc d;
     d["version"] = String(FW_VERSION) + (strlen(FW_VARIANT) ? String(" ") + FW_VARIANT : String(""));
 #ifdef SASSY_CAMERA
     if (camReady) camStateJson(d["cam"].to<JsonObject>());
@@ -249,7 +249,7 @@ void registerWebApi() {
   });
 
   web.on("/api/persona", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     String id = in["id"] | "";
     JsonObject p = id.length() ? findPersona(id) : JsonObject();
     if (p.isNull()) {
@@ -271,11 +271,11 @@ void registerWebApi() {
     savePersonas();
     if (id == activePersona()["id"].as<String>()) personaSwitchPending = true;
     Log.println("[web] saved persona " + p["name"].as<String>());
-    JsonDocument r; r["id"] = id; sendJson(r);
+    PDoc r; r["id"] = id; sendJson(r);
   });
 
   web.on("/api/persona/delete", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     String id = in["id"] | "";
     JsonArray arr = personasDoc["personas"];
     if (arr.size() < 2) { web.send(400, "text/plain", "keep one"); return; }
@@ -287,7 +287,7 @@ void registerWebApi() {
   });
 
   web.on("/api/active", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     String id = in["id"] | "";
     if (findPersona(id).isNull()) { web.send(404, "text/plain", "no such persona"); return; }
     personasDoc["active"] = id;
@@ -298,7 +298,7 @@ void registerWebApi() {
   });
 
   web.on("/api/memory", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     JsonArray facts = memoryDoc["facts"].to<JsonArray>();
     for (JsonVariant v : in["facts"].as<JsonArray>()) {
       String f = v.as<String>(); f.trim();
@@ -309,7 +309,7 @@ void registerWebApi() {
   });
 
   web.on("/api/unhinged", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     personasDoc["unhinged"] = (bool)(in["on"] | false);
     savePersonas();
     personaSwitchPending = true;     // reconnect so the new rules apply right away
@@ -318,13 +318,13 @@ void registerWebApi() {
   });
 
   web.on("/api/wake", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     if (setWakeWord(in["id"] | "")) web.send(200, "text/plain", "ok");
     else web.send(400, "text/plain", "that wake word isn't installed");
   });
 
   web.on("/api/weather", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     String q = in["place"] | "", u = in["units"] | "F";
     q.trim();
     if (q.isEmpty()) { personasDoc.remove("weather"); personasDoc["weather"]["units"] = u; savePersonas(); web.send(200, "text/plain", "guessing from internet"); return; }
@@ -336,7 +336,7 @@ void registerWebApi() {
   web.on("/api/weather/test", HTTP_GET, [] { web.send(200, "text/plain", getWeather("now", "")); });
 
   web.on("/api/tz", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     String tz = in["tz"] | DEFAULT_TZ;
     if (tz.length() < 3 || tz.length() > 60) { web.send(400, "text/plain", "bad tz"); return; }
     personasDoc["tz"] = tz;
@@ -348,7 +348,7 @@ void registerWebApi() {
   });
 
   web.on("/api/volume", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     setVolume(in["v"] | volume);
     web.send(200, "text/plain", "ok");
   });
@@ -357,7 +357,7 @@ void registerWebApi() {
   web.on("/api/logs", HTTP_GET, [] { web.send(200, "text/plain", Log.text()); });
 
   web.on("/api/export", HTTP_GET, [] {
-    JsonDocument d;
+    PDoc d;
     d["sassybass_backup"] = 1;
     d["personas"] = personasDoc;
     d["memory"] = memoryDoc;
@@ -367,11 +367,15 @@ void registerWebApi() {
   });
 
   web.on("/api/import", HTTP_POST, [] {
-    JsonDocument in; if (!readBody(in)) return;
+    PDoc in; if (!readBody(in)) return;
     if (!in["personas"]["personas"].is<JsonArray>() || in["personas"]["personas"].size() == 0) {
       web.send(400, "text/plain", "not a SassyBass backup"); return;
     }
-    personasDoc.set(in["personas"]);
+    PDoc backup; backup.set(personasDoc);            // keep the old one if the copy fails
+    if (!personasDoc.set(in["personas"]) || personasDoc.overflowed()) {
+      personasDoc.set(backup);
+      web.send(500, "text/plain", "Billy ran out of memory restoring - nothing changed"); return;
+    }
     if (in["memory"]["facts"].is<JsonArray>()) memoryDoc.set(in["memory"]);
     savePersonas(); saveMemory();
     personaSwitchPending = true;

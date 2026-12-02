@@ -401,7 +401,7 @@ void camRegisterWeb(WebServer &web) {
     free(jpg);
   });
   web.on("/api/cam", HTTP_POST, [&web] {
-    JsonDocument in;
+    PDoc in;
     if (deserializeJson(in, web.arg("plain"))) { web.send(400, "text/plain", "bad json"); return; }
     JsonObject c = camCfg();
     for (const char *k : {"trigger", "snapshot", "vflip", "hmirror"})

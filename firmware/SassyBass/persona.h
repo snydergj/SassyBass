@@ -9,8 +9,24 @@
 #include <ArduinoJson.h>
 #include "logtee.h"
 
-JsonDocument personasDoc;
-JsonDocument memoryDoc;
+// All JSON lives in PSRAM: the persona file alone is ~20 KB, and internal RAM is
+// the scarce resource (TLS, Wi-Fi, mDNS, wake engine, camera all need it).
+struct PsramAllocator : ArduinoJson::Allocator {
+  void *allocate(size_t n) override {
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+  }
+  void deallocate(void *p) override { free(p); }
+  void *reallocate(void *p, size_t n) override {
+    void *q = heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return q ? q : realloc(p, n);
+  }
+};
+static PsramAllocator psramAlloc;
+struct PDoc : JsonDocument { PDoc() : JsonDocument(&psramAlloc) {} };
+
+PDoc personasDoc;
+PDoc memoryDoc;
 volatile bool personaSwitchPending = false;   // reconnect so a new voice/persona takes effect
 
 static const char *TRAITS[] = {"humor", "sarcasm", "honesty", "confidence",
@@ -136,7 +152,7 @@ static const char PILOT_PRESETS_JSON[] PROGMEM = R"JSON([
 ])JSON";
 
 static void addPresetList(const char *json) {
-  JsonDocument extra;
+  PDoc extra;
   deserializeJson(extra, json);
   JsonArray arr = personasDoc["personas"];
   for (JsonObject p : extra.as<JsonArray>()) {
@@ -184,7 +200,13 @@ void resetPersonasToPresets() {
   writeJsonFile("/personas.json", personasDoc);
 }
 
-void savePersonas() { writeJsonFile("/personas.json", personasDoc); }
+void savePersonas() {
+  if (personasDoc.overflowed() || !personasDoc["personas"].is<JsonArray>() || personasDoc["personas"].size() == 0) {
+    Log.println("!! not saving personas: data incomplete (out of memory?)");
+    return;
+  }
+  writeJsonFile("/personas.json", personasDoc);
+}
 void saveMemory()   { writeJsonFile("/memory.json", memoryDoc); }
 
 void storageBegin() {

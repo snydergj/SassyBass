@@ -39,6 +39,15 @@ extern "C" {
 #include "weather.h"
 #include "webui.h"
 #include "camera.h"
+#include "mbedtls/platform.h"
+
+// TLS (Gemini, updates, weather lookups, model downloads) normally takes ~40 KB of
+// internal RAM per connection. Put its buffers in PSRAM instead.
+static void *tlsCalloc(size_t n, size_t sz) {
+  void *p = heap_caps_calloc(n, sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p ? p : heap_caps_calloc(n, sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static void tlsFree(void *p) { heap_caps_free(p); }
 
 // ---------------------------------------------------------------- globals
 I2SClass i2s;
@@ -891,6 +900,7 @@ void setup() {
   pinMode(BOOT_BTN_PIN, INPUT_PULLUP);
   setLed(20, 20, 20);
   if (!psramFound()) Log.println("!! PSRAM not enabled - set Tools > PSRAM > OPI PSRAM");
+  else mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
 #ifdef SASSY_CAMERA
   heap_caps_malloc_extmem_enable(2048);   // mallocs over 2 KB go to PSRAM: internal RAM is the tight spot with the camera
 #endif
@@ -1084,6 +1094,16 @@ void loop() {
   web.handleClient();
 
   uint32_t now = millis();
+
+  static uint32_t lastMemLog = 0;          // watch internal RAM (the tight resource)
+  if (now - lastMemLog > 60000) {
+    lastMemLog = now;
+    Log.printf("[mem] internal free %u (largest %u, lowest ever %u), PSRAM free %u\n",
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+  }
 
   // Button: start or end a chat (edge-triggered)
   static bool lastPressed = false;

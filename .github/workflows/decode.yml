@@ -37,7 +37,15 @@ jobs:
           arduino-cli core install "esp32:esp32@$ESP32_CORE"
           arduino-cli lib install "ArduinoJson@7.4.2" || arduino-cli lib install ArduinoJson
       - name: Compile
-        run: arduino-cli compile --fqbn "$FQBN" --build-path build "$SKETCH"
+        run: |
+          if grep -q '^variant=cam' tools/backtrace.txt; then
+            mkdir -p /tmp/cam && cp -r "$SKETCH" /tmp/cam/SassyBass && cp tools/partitions_cam.csv /tmp/cam/SassyBass/partitions.csv
+            arduino-cli compile --fqbn "$FQBN" --build-path build \
+              --build-property "compiler.cpp.extra_flags=-DSASSY_CAMERA" --build-property "compiler.c.extra_flags=-DSASSY_CAMERA" \
+              --build-property "upload.maximum_size=4718592" /tmp/cam/SassyBass
+          else
+            arduino-cli compile --fqbn "$FQBN" --build-path build "$SKETCH"
+          fi
       - name: Decode
         run: |
           A2L=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp32s3-elf-addr2line' -type f | head -1)

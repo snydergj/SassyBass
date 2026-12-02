@@ -94,6 +94,7 @@ volatile bool camDetectAllowed = false;      // false while chatting
 volatile bool camModelsDirty = true;          // settings changed: (un)load models
 volatile const char *camTrigger = nullptr;    // set by the detect task, consumed by loop()
 volatile uint32_t camLastChatEnd = 0;
+volatile bool camDisarm = false;              // a chat just ended: wait for cooldown + absence
 volatile uint32_t camLastViewer = 0;          // web live view polled recently
 volatile float camFps = 0;
 volatile bool camNeedDownload = false;
@@ -340,6 +341,7 @@ static void camDetectTask(void *) {
     // ---- trigger: seen twice in a row, after it was gone for a while and the cooldown passed
     uint32_t now = millis();
     if (best) { hits++; lastSeen = now; } else hits = 0;
+    if (camDisarm) { camDisarm = false; armed = false; }   // any chat (wake word, button or camera) resets it
     uint32_t cooldown = (uint32_t)camSet.cooldown * 1000, rearm = (uint32_t)camSet.rearm * 1000;
     if (!armed && now - lastSeen > rearm && now - camLastChatEnd > cooldown) armed = true;
     if (trig && armed && now > armedAfter && hits >= 2 && camDetectAllowed && !camTrigger) {
@@ -359,7 +361,7 @@ void camSetDetecting(bool on) {
   camDetectAllowed = on;
   if (!on) camBoxCount = 0;
 }
-void camChatEnded() { camLastChatEnd = millis(); }
+void camChatEnded() { camLastChatEnd = millis(); camDisarm = true; }
 
 // ---------------------------------------------------------------- web
 String camBoxesJson() {

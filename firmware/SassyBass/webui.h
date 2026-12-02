@@ -33,7 +33,15 @@ header{padding:16px 18px 6px;display:flex;align-items:center;gap:10px}header h1{
 nav{display:flex;gap:6px;padding:8px 14px;position:sticky;top:0;background:var(--bg);z-index:2;border-bottom:1px solid var(--line)}
 nav button{flex:1;background:none;border:0;color:var(--mute);padding:10px;font-size:1em;border-radius:8px;cursor:pointer}
 nav button.on{background:var(--card);color:var(--ink);font-weight:600}
-main{max-width:720px;margin:0 auto;padding:10px 14px 60px}
+main{max-width:720px;margin:0 auto;padding:10px 14px 60px}main.wide{max-width:1200px}
+.camgrid{display:grid;gap:0 18px}
+.camside .card{margin-top:12px}
+@media(min-width:900px){.camgrid{grid-template-columns:minmax(0,1fr) 460px}
+ .camside{grid-column:2;grid-row:1;position:sticky;top:58px;align-self:start;max-height:calc(100vh - 64px);overflow:auto}
+ .cammain{grid-column:1;grid-row:1}}
+@media(max-width:899px){.camside{position:sticky;top:50px;z-index:1;background:var(--bg);padding-bottom:4px}
+ .camside #camimg{width:auto!important;max-width:100%;max-height:34vh;display:block;margin:0 auto}.camside .card{padding:10px 12px;margin:8px 0}
+ .camside textarea{min-height:0}}
 .card{background:var(--card);border-radius:12px;padding:14px 16px;margin:12px 0}
 h2{font-size:1.05em;margin:0 0 10px;color:var(--acc)}
 label{display:block;font-size:.85em;color:var(--mute);margin:10px 0 4px}
@@ -79,19 +87,22 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
   <div id="facts"></div>
   <div class="row" style="margin-top:10px"><input id="newfact" placeholder="Add a fact..."><button class="s" id="addfact" style="flex:0 0 auto">Add</button></div></div>
 </section>
-<section id="camera" class="tab">
+<section id="camera" class="tab"><div class="camgrid">
+<div class="camside">
  <div class="card"><h2>Live view <span class="pill" id="camfps"></span></h2>
   <div style="position:relative;line-height:0"><img id="camimg" style="width:100%;border-radius:8px;background:#000;min-height:120px">
   <canvas id="camcv" style="position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none"></canvas></div>
   <div class="hint" id="camhint"></div>
   <div class="row" style="margin-top:8px"><label class="row" style="color:var(--ink)"><input type="checkbox" id="c_vflip" style="width:auto;flex:0 0 auto;margin-right:8px">Flip</label>
   <label class="row" style="color:var(--ink)"><input type="checkbox" id="c_hmirror" style="width:auto;flex:0 0 auto;margin-right:8px">Mirror</label></div></div>
+ <div class="card"><h2>Teach Billy a face</h2>
+  <div class="row"><input id="pp_name" placeholder="Name, e.g. Mike" maxlength="23"><button class="b" id="pp_add" style="flex:0 0 auto">Capture face</button></div>
+  <textarea id="pp_notes" rows="2" style="margin-top:8px;min-height:0" placeholder="What Billy should know, e.g. my buddy, airline pilot, flies 737s"></textarea>
+  <div class="hint">2-4 feet away, look at Billy, good light. Capture 3-5 times per person at slightly different angles. Faces stay on Billy; only names and notes go to Gemini.</div></div>
+</div>
+<div class="cammain">
  <div class="card"><h2>People Billy knows</h2>
   <div id="people"></div>
-  <label>Name</label><input id="pp_name" placeholder="e.g. Mike" maxlength="23">
-  <label>What Billy should know about them</label><textarea id="pp_notes" rows="2" placeholder="e.g. my buddy, airline pilot, flies 737s, loves the Cowboys"></textarea>
-  <div class="row" style="margin-top:8px"><button class="b" id="pp_add">Capture face</button></div>
-  <div class="hint">Stand 2-4 feet away, look straight at Billy in good light, then tap Capture. Capture 3-5 times per person (slightly different angles) for better recognition. Faces stay on Billy; only the name and notes go to Gemini.</div>
   <div class="trait"><span>Match strictness</span><input type="range" id="c_match" min="30" max="80"><b id="c_matchv"></b></div>
   <div class="hint">Higher = fewer mix-ups but may not recognise people as easily. Names show on the face box in the live view.</div></div>
  <div class="card"><h2>Picture</h2>
@@ -118,6 +129,7 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
   <label class="row" style="color:var(--ink);margin-top:10px"><input type="checkbox" id="c_snapshot" style="width:auto;flex:0 0 auto;margin-right:10px">Show Gemini a picture when greeting (so Billy can say "nice hat")</label>
   <div class="hint">Pictures only go to Google during a chat: with the greeting, or when you ask Billy "what do you see?".</div>
   <div class="hint" id="cammodels"></div></div>
+</div></div>
 </section>
 <section id="billy" class="tab">
  <div class="card"><h2>Unhinged mode &#x1F92C;</h2>
@@ -161,7 +173,7 @@ function setGroup(g){G=g;document.querySelectorAll(".seg button").forEach(x=>x.c
 setGroup("fish");
 function toast(t){const e=$("#toast");e.textContent=t;e.style.display="block";setTimeout(()=>e.style.display="none",1800)}
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());const ct=r.headers.get("content-type")||"";return ct.includes("json")?r.json():r.text()}
-document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,.tab").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.t).classList.add("on");if(b.dataset.t=="logs")loadLog();if(b.dataset.t=="camera")camLoop()});
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,.tab").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.t).classList.add("on");if(b.dataset.t=="logs")loadLog();if(b.dataset.t=="camera")camLoop();document.querySelector("main").classList.toggle("wide",b.dataset.t=="camera")});
 const CAMCLS=[["person","Person"],["dog","Dog"],["cat","Cat"],["face","Face (close-up)"]];let camOn=false,camCfgShown=false;
 function camRender(){const C=S.cam;if(!C)return;$("#camnav").style.display="";const c=C.cfg;
  if(!camCfgShown){camCfgShown=true;$("#camclasses").innerHTML=CAMCLS.map(x=>`<label class="row" style="color:var(--ink);margin:6px 0"><input type="checkbox" class="ccls" value="${x[0]}" style="width:auto;flex:0 0 auto;margin-right:10px">${x[1]}</label>`).join("");
@@ -189,7 +201,7 @@ async function camLoop(){if(camOn)return;camOn=true;let n=0,t0=Date.now();
  while($("#camera").classList.contains("on")){try{const r=await fetch("/cam.jpg?t="+Date.now());if(r.status==503){$("#camfps").textContent="paused while chatting";await new Promise(x=>setTimeout(x,1500));continue}if(r.ok){const det=JSON.parse(r.headers.get("X-Det")||"[]");const b=await r.blob();const u=URL.createObjectURL(b);const im=$("#camimg");
    await new Promise(res=>{im.onload=res;im.onerror=res;im.src=u});URL.revokeObjectURL(u);camDraw(det);n++;if(Date.now()-t0>2000){$("#camfps").textContent=(n*1000/(Date.now()-t0)).toFixed(1)+" fps";n=0;t0=Date.now()}}}catch(e){}
   await new Promise(r=>setTimeout(r,120))}camOn=false}
-function camDraw(det){const im=$("#camimg"),cv=$("#camcv");cv.width=im.clientWidth;cv.height=im.clientHeight;const g=cv.getContext("2d");g.clearRect(0,0,cv.width,cv.height);
+function camDraw(det){const im=$("#camimg"),cv=$("#camcv");cv.style.left=im.offsetLeft+"px";cv.style.top=im.offsetTop+"px";cv.style.width=im.clientWidth+"px";cv.style.height=im.clientHeight+"px";cv.width=im.clientWidth;cv.height=im.clientHeight;const g=cv.getContext("2d");g.clearRect(0,0,cv.width,cv.height);
  const sx=cv.width/(im.naturalWidth||320),sy=cv.height/(im.naturalHeight||240);g.lineWidth=2;g.font="13px sans-serif";
  det.forEach(d=>{const[x0,y0,x1,y1]=d.b;const col={person:"#3ee07a",dog:"#ffb02e",cat:"#5ab0ff",face:"#ff6bd6"}[d.l]||"#fff";g.strokeStyle=col;g.fillStyle=col;
   g.strokeRect(x0*sx,y0*sy,(x1-x0)*sx,(y1-y0)*sy);g.fillText(`${d.l} ${d.s}%`,x0*sx+3,Math.max(12,y0*sy-4))})}

@@ -75,6 +75,16 @@ jobs:
         run: |
           set -o pipefail
           arduino-cli compile --fqbn "$FQBN" --build-path build "$SKETCH" 2>&1 | tee compile.log
+          echo "::notice::standard build: $(grep -m1 'Sketch uses' compile.log)"
+
+      - name: Compile camera build (SassyBass Cam)
+        run: |
+          set -o pipefail
+          arduino-cli compile --fqbn "$FQBN" --build-path build-cam \
+            --build-property "compiler.cpp.extra_flags=-DSASSY_CAMERA" \
+            --build-property "compiler.c.extra_flags=-DSASSY_CAMERA" \
+            "$SKETCH" 2>&1 | tee compile.log
+          echo "::notice::camera build: $(grep -m1 'Sketch uses' compile.log)"
 
       - name: Report compile errors
         if: failure()
@@ -87,6 +97,17 @@ jobs:
         run: |
           mkdir -p out
           cp build/SassyBass.ino.bin build/SassyBass.ino.bootloader.bin build/SassyBass.ino.partitions.bin build/boot_app0.bin out/
+          cp build-cam/SassyBass.ino.bin out/SassyBass-cam.ino.bin
+          # Camera detection models (ESP-DL 3.3.11, the version the core links), downloaded by fish on first use
+          git clone -q --filter=blob:none --no-checkout https://github.com/espressif/esp-dl /tmp/esp-dl
+          git -C /tmp/esp-dl sparse-checkout set --no-cone /models/pedestrian_detect/models/s3/ /models/cat_detect/models/s3/ /models/dog_detect/models/s3/ /models/human_face_detect/models/s3/
+          git -C /tmp/esp-dl -c advice.detachedHead=false checkout -q aae0ad9
+          mkdir -p out/models
+          M=/tmp/esp-dl/models
+          cp $M/pedestrian_detect/models/s3/pedestrian_detect_pico_s8_v1.espdl out/models/person.espdl
+          cp $M/cat_detect/models/s3/espdet_pico_224_224_cat.espdl out/models/cat.espdl
+          cp $M/dog_detect/models/s3/espdet_pico_224_224_dog.espdl out/models/dog.espdl
+          cp $M/human_face_detect/models/s3/espdet_pico_224_224_face.espdl out/models/face.espdl
           # Speech models: the core's VAD + a set of English wake words from esp-sr 2.5.3
           # (the esp-sr version arduino-esp32 3.3.12 was built with). See tools/pack_srmodels.py.
           WORDS=$(python3 -c "import sys; sys.path.insert(0,'tools'); import pack_srmodels as p; print(' '.join('/model/wakenet_model/'+w+'/' for w in p.WAKE_WORDS))")
@@ -109,8 +130,12 @@ jobs:
           git checkout -B main origin/main
           rm -f docs/firmware/*.bin
           cp out/*.bin docs/firmware/
+          mkdir -p docs/models && cp out/models/*.espdl docs/models/
           cat > docs/version.json <<EOF
           { "version": "$VERSION", "bin": "$PAGES_URL/firmware/SassyBass.ino.bin" }
+          EOF
+          cat > docs/version-cam.json <<EOF
+          { "version": "$VERSION", "bin": "$PAGES_URL/firmware/SassyBass-cam.ino.bin" }
           EOF
           python3 - <<'PY'
           import json, os
@@ -118,6 +143,11 @@ jobs:
           m = json.load(open(p))
           m["version"] = os.environ["VERSION"]
           json.dump(m, open(p, "w"), indent=2)
+          m["name"] = "SassyBass Cam"
+          for part in m["builds"][0]["parts"]:
+              if part["path"].endswith("SassyBass.ino.bin"):
+                  part["path"] = "firmware/SassyBass-cam.ino.bin"
+          json.dump(m, open("docs/manifest-cam.json", "w"), indent=2)
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

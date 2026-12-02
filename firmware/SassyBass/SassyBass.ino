@@ -38,6 +38,7 @@ extern "C" {
 #include "persona.h"
 #include "weather.h"
 #include "webui.h"
+#include "camera.h"
 
 // ---------------------------------------------------------------- globals
 I2SClass i2s;
@@ -63,7 +64,11 @@ volatile uint32_t stLateWrites = 0, stMaxWriteGapMs = 0, stMinBufMs = 99999;
 uint8_t oddByte = 0; bool haveOddByte = false;
 // Diagnostic capture of the last reply: what Gemini sent (24 kHz) and what we
 // sent to the speaker (16 kHz). Download at http://<fish-ip>/  (in.wav / out.wav)
+#ifdef SASSY_CAMERA
+const size_t CAP_IN_MAX = API_OUT_RATE * 5, CAP_OUT_MAX = I2S_RATE * 5;     // 5 s each (PSRAM goes to the camera)
+#else
 const size_t CAP_IN_MAX = API_OUT_RATE * 20, CAP_OUT_MAX = I2S_RATE * 20;   // 20 s each
+#endif
 int16_t *capIn = nullptr, *capOut = nullptr;
 volatile size_t capInLen = 0, capOutLen = 0;
 void startStationWeb();
@@ -82,6 +87,8 @@ String heardThisTurn;
 // Stall watchdog: if Gemini goes quiet in the middle of a reply (dropped
 // connection, server hiccup), reconnect instead of waiting forever with the mic muted.
 uint32_t lastServerMsg = 0;
+String pendingGreeting;                 // camera-triggered chats greet whoever was spotted
+bool pendingSnapshot = false;
 bool awaitingAudio = false;             // Billy's text arrived but his audio hasn't yet
 String resumeHandle;                    // Gemini session-resumption handle (keeps the conversation on reconnect)
 bool resuming = false;
@@ -485,6 +492,15 @@ String runTool(const String &name, const char *callJson) {
   if (pr.length()) return pr;
   size_t l;
   if (name == "end_conversation") { requestEnd(); return "ok, ending after your goodbye"; }
+#ifdef SASSY_CAMERA
+  if (name == "look") {
+    String b64;
+    if (!camSnapshotB64(b64)) return "your camera isn't working right now";
+    ws.sendText("{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\"" + b64 + "\"}}}");
+    Log.printf("[cam] sent Gemini a %u-byte snapshot\n", (unsigned)(b64.length() * 3 / 4));
+    return "the current camera picture was just sent to you as video input; answer from what you see in it";
+  }
+#endif
   if (name == "get_weather") {
     char *w = findStr(callJson, "when", l);
     String when = w ? String(w, l) : "now";
@@ -561,7 +577,7 @@ void handleToolCall(char *msg) {
     if (id.length()) responses += "\"id\":\"" + id + "\",";
     // get_weather is a blocking tool: Gemini waits for the answer and then says it.
     // The others are NON_BLOCKING and answered SILENT so Billy doesn't repeat himself.
-    String sched = name == "get_weather" ? "" : ",\"scheduling\":\"SILENT\"";
+    String sched = (name == "get_weather" || name == "look") ? "" : ",\"scheduling\":\"SILENT\"";
     responses += "\"name\":\"" + name + "\",\"response\":{\"result\":\"" + jsonEscape(result.c_str()) + "\"" + sched + "}}";
     const char *close = strchr(p, ']');                  // stop at the end of the functionCalls array
     const char *nextObj = strchr(p, '{');
@@ -577,6 +593,13 @@ void handleToolCall(char *msg) {
 void sendSetup() {
   String tools = FPSTR(TOOL_DECLS);
   tools.replace("\"functionDeclarations\":[", String("\"functionDeclarations\":[") + FPSTR(WEATHER_TOOL_DECL) + FPSTR(PERSONA_TOOL_DECLS));
+#ifdef SASSY_CAMERA
+  if (camReady)
+    tools.replace("\"functionDeclarations\":[", "\"functionDeclarations\":["
+      "{\"name\":\"look\",\"description\":\"Look through your camera (your eyes) at whoever or whatever is in front of you. "
+      "Call it whenever you're asked what you see, who is there, what someone is wearing, holding or doing, how they look, "
+      "to read something, or anything that needs your eyes. Then answer from the picture, in character.\"},");
+#endif
   String j = "{\"setup\":{"
              "\"model\":\"models/" GEMINI_MODEL "\","
              "\"generationConfig\":{"
@@ -608,8 +631,16 @@ void onWsMessage(char *msg, size_t len) {
       ws.sendText("{\"realtimeInput\":{\"text\":\"(Your connection glitched and your last answer got cut off. Say a very short 'where was I' line in character, then give that answer again, briefly.)\"}}");
     else if (resuming)
       ws.sendText("{\"realtimeInput\":{\"text\":\"(Your connection dropped and you lost track of the conversation. In one short sentence, in character, admit you zoned out and ask them to say that again.)\"}}");
-    else  // Billy speaks first so you know he's awake (no need to say "Hey Billy").
+    else if (pendingGreeting.length()) {   // camera spotted someone
+#ifdef SASSY_CAMERA
+      String b64;
+      if (pendingSnapshot && camSnapshotB64(b64))
+        ws.sendText("{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\"" + b64 + "\"}}}");
+#endif
+      ws.sendText("{\"realtimeInput\":{\"text\":\"" + jsonEscape(pendingGreeting.c_str()) + "\"}}");
+    } else  // Billy speaks first so you know he's awake (no need to say "Hey Billy").
       ws.sendText("{\"realtimeInput\":{\"text\":\"(Someone just woke you up. Greet them in one short, sassy sentence.)\"}}");
+    pendingGreeting = ""; pendingSnapshot = false;
     resuming = false;
     return;
   }
@@ -738,6 +769,9 @@ void listenForWake() {
   bodyRelax();
   setLed(0, 0, 0);
   bool on = srOk && wakeStart();
+#ifdef SASSY_CAMERA
+  camSetDetecting(true);
+#endif
   if (on) Log.printf("[wake] listening for \"%s\"\n", activeWakeName().c_str());
   else Log.println("[wake] wake word off - use the button");
 }
@@ -750,6 +784,9 @@ void startChat() {
   micMuted = false;
   micToGemini = true;                 // mic audio buffers while we connect
   wakeStop();                         // free the CPU and RAM the wake engine uses
+#ifdef SASSY_CAMERA
+  camSetDetecting(false);
+#endif
   endRequested = false;
   turnDone = false;
   heardThisTurn = "";
@@ -767,6 +804,9 @@ void startChat() {
 
 void endChat() {
   Log.println("[chat] end");
+#ifdef SASSY_CAMERA
+  camChatEnded();
+#endif
   micToGemini = false;
   ws.close();
   sessionReady = false;
@@ -869,7 +909,11 @@ void setup() {
   static StaticStreamBuffer_t micSB, srSB, playSB;
   size_t micSize = I2S_RATE * 2 * 20;            // 20 s
   size_t srSize = I2S_RATE * 4 * 2;              // 2 s stereo
+#ifdef SASSY_CAMERA
+  size_t playSize = API_OUT_RATE * 2 * 30;       // 30 s (camera + models need the PSRAM)
+#else
   size_t playSize = API_OUT_RATE * 2 * 60;       // 60 s
+#endif
   micBuf = xStreamBufferCreateStatic(micSize, 1, (uint8_t *)ps_malloc(micSize + 1), &micSB);
   srBuf = xStreamBufferCreateStatic(srSize, 1, (uint8_t *)ps_malloc(srSize + 1), &srSB);
   playBuf = xStreamBufferCreateStatic(playSize, 1, (uint8_t *)ps_malloc(playSize + 1), &playSB);
@@ -898,7 +942,13 @@ void setup() {
   Log.println("Wi-Fi OK: " + WiFi.localIP().toString());
   startStationWeb();
   configTzTime(currentTz().c_str(), "pool.ntp.org", "time.google.com", "time.nist.gov");
-  checkForUpdate();                                    // reboots if a newer release was installed
+  checkForUpdate();
+#ifdef SASSY_CAMERA
+  if (camBegin()) {
+    if (camModelsMissing()) camDownloadModels();
+    camStartTask();
+  }
+#endif                                    // reboots if a newer release was installed
   startWakeRecognizer();                               // after the update check so it has RAM to itself
 
   headOut(); delay(500); bodyRelax(); tailOut(); delay(250); bodyRelax();   // hello wiggle
@@ -1013,6 +1063,9 @@ void startStationWeb() {
   web.on("/in.wav", HTTP_GET, [] { sendWav(capIn, capInLen, API_OUT_RATE); });
   web.on("/out.wav", HTTP_GET, [] { sendWav(capOut, capOutLen, I2S_RATE); });
   registerWebApi();
+#ifdef SASSY_CAMERA
+  camRegisterWeb(web);
+#endif
   web.begin();
   if (MDNS.begin("billybass")) MDNS.addService("http", "tcp", 80);
   Log.println("[web] settings at http://billybass.local  (or http://" + WiFi.localIP().toString() + "/)");
@@ -1050,7 +1103,26 @@ void loop() {
       checkForUpdate();
       wakeStart();
     }
-    if (wakeHeard || click) { wakeHeard = false; startChat(); }
+#ifdef SASSY_CAMERA
+    if (camNeedDownload) {
+      camNeedDownload = false;
+      wakeStop(); camSetDetecting(false);
+      camDownloadModels();
+      wakeStart(); camSetDetecting(true);
+    }
+    if (camTrigger && !wakeHeard && !click) {
+      const char *what = (const char *)camTrigger;
+      camTrigger = nullptr;
+      String w = strcmp(what, "face") == 0 ? "person" : what;
+      pendingGreeting = "(Your camera just spotted a " + w + " in front of you" +
+        (w == "person" ? String("") : String(" - an animal, so talk to it like you would a pet")) +
+        ". Nobody said anything yet. Greet them in one short sentence, in character" +
+        (camCfg()["snapshot"] | true ? String(", and you can comment on something you see in the picture") : String("")) + ".)";
+      pendingSnapshot = camCfg()["snapshot"] | true;
+      startChat();
+    }
+#endif
+    if (wakeHeard || click) { wakeHeard = false; pendingGreeting = ""; startChat(); }
     delay(5);
     return;
   }

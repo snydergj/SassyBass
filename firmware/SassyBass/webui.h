@@ -10,6 +10,10 @@
 #include "weather.h"
 
 extern WebServer web;
+#ifdef SASSY_CAMERA
+extern bool camReady;
+void camStateJson(JsonObject o);
+#endif
 extern int volume;
 void setVolume(int v);
 void testMotor(const String &which);
@@ -52,7 +56,7 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
 .seg button.on{background:var(--acc);color:#062b14;font-weight:700;border-color:var(--acc)}
 </style></head><body>
 <header><h1>&#x1F41F; SassyBass</h1><div id="status"></div></header>
-<nav><button data-t="persona" class="on">Personas</button><button data-t="memory">Memory</button><button data-t="billy">Billy</button><button data-t="logs">Logs</button></nav>
+<nav><button data-t="persona" class="on">Personas</button><button data-t="memory">Memory</button><button data-t="camera" id="camnav" style="display:none">Camera</button><button data-t="billy">Billy</button><button data-t="logs">Logs</button></nav>
 <main>
 <section id="persona" class="tab on">
  <div class="seg"><button data-g="fish" class="on">&#x1F41F; Fish</button><button data-g="pilot">&#x2708;&#xFE0F; Pilots</button><button data-g="assistant">&#x1F4AC; Assistants</button></div>
@@ -74,6 +78,24 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
   <div class="hint">Billy adds to this when you tell him things ("Billy, remember my dog is named Rex"). Used in every chat.</div>
   <div id="facts"></div>
   <div class="row" style="margin-top:10px"><input id="newfact" placeholder="Add a fact..."><button class="s" id="addfact" style="flex:0 0 auto">Add</button></div></div>
+</section>
+<section id="camera" class="tab">
+ <div class="card"><h2>Live view <span class="pill" id="camfps"></span></h2>
+  <div style="position:relative;line-height:0"><img id="camimg" style="width:100%;border-radius:8px;background:#000;min-height:120px">
+  <canvas id="camcv" style="position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none"></canvas></div>
+  <div class="hint" id="camhint"></div>
+  <div class="row" style="margin-top:8px"><label class="row" style="color:var(--ink)"><input type="checkbox" id="c_vflip" style="width:auto;flex:0 0 auto;margin-right:8px">Flip</label>
+  <label class="row" style="color:var(--ink)"><input type="checkbox" id="c_hmirror" style="width:auto;flex:0 0 auto;margin-right:8px">Mirror</label></div></div>
+ <div class="card"><h2>Wake Billy when the camera sees...</h2>
+  <label class="row" style="color:var(--ink);font-size:1em"><input type="checkbox" id="c_trigger" style="width:auto;flex:0 0 auto;transform:scale(1.3);margin-right:10px">Camera wake-up on</label>
+  <div id="camclasses" style="margin-top:8px"></div>
+  <div class="trait"><span>Confidence</span><input type="range" id="c_score" min="30" max="95"><b id="c_scorev"></b></div>
+  <div class="hint">Lower = triggers more easily (and more false alarms). The boxes in the live view show what clears this bar.</div>
+  <label>Don't wake again for</label><select id="c_cooldown"><option value="60">1 minute after a chat</option><option value="300">5 minutes after a chat</option><option value="900">15 minutes after a chat</option><option value="3600">1 hour after a chat</option></select>
+  <label>And only after they've been gone for</label><select id="c_rearm"><option value="10">10 seconds</option><option value="20">20 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option></select>
+  <label class="row" style="color:var(--ink);margin-top:10px"><input type="checkbox" id="c_snapshot" style="width:auto;flex:0 0 auto;margin-right:10px">Show Gemini a picture when greeting (so Billy can say "nice hat")</label>
+  <div class="hint">Pictures only go to Google during a chat: with the greeting, or when you ask Billy "what do you see?".</div>
+  <div class="hint" id="cammodels"></div></div>
 </section>
 <section id="billy" class="tab">
  <div class="card"><h2>Unhinged mode &#x1F92C;</h2>
@@ -117,10 +139,31 @@ function setGroup(g){G=g;document.querySelectorAll(".seg button").forEach(x=>x.c
 setGroup("fish");
 function toast(t){const e=$("#toast");e.textContent=t;e.style.display="block";setTimeout(()=>e.style.display="none",1800)}
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());const ct=r.headers.get("content-type")||"";return ct.includes("json")?r.json():r.text()}
-document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,.tab").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.t).classList.add("on");if(b.dataset.t=="logs")loadLog()});
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,.tab").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.t).classList.add("on");if(b.dataset.t=="logs")loadLog();if(b.dataset.t=="camera")camLoop()});
+const CAMCLS=[["person","Person"],["dog","Dog"],["cat","Cat"],["face","Face (close-up)"]];let camOn=false,camCfgShown=false;
+function camRender(){const C=S.cam;if(!C)return;$("#camnav").style.display="";const c=C.cfg;
+ if(!camCfgShown){camCfgShown=true;$("#camclasses").innerHTML=CAMCLS.map(x=>`<label class="row" style="color:var(--ink);margin:6px 0"><input type="checkbox" class="ccls" value="${x[0]}" style="width:auto;flex:0 0 auto;margin-right:10px">${x[1]}</label>`).join("");
+  document.querySelectorAll(".ccls").forEach(e=>e.onchange=camSave);
+  ["c_trigger","c_snapshot","c_vflip","c_hmirror","c_cooldown","c_rearm","c_score"].forEach(id=>$("#"+id).onchange=camSave);
+  $("#c_score").oninput=e=>$("#c_scorev").textContent=e.target.value+"%"}
+ $("#c_trigger").checked=c.trigger;$("#c_snapshot").checked=c.snapshot;$("#c_vflip").checked=c.vflip;$("#c_hmirror").checked=c.hmirror;
+ $("#c_score").value=c.score;$("#c_scorev").textContent=c.score+"%";$("#c_cooldown").value=c.cooldown;$("#c_rearm").value=c.rearm;
+ document.querySelectorAll(".ccls").forEach(e=>e.checked=c.classes.includes(e.value));
+ $("#cammodels").textContent=C.status||("Models: "+C.models.filter(m=>m.loaded).map(m=>m.id).join(", ")||"none loaded");
+ $("#camhint").textContent=`${C.sensor} · `+(C.detecting?"detection running":"detection paused while Billy is chatting")}
+async function camSave(){const cls=[...document.querySelectorAll(".ccls")].filter(e=>e.checked).map(e=>e.value);
+ await api("/api/cam",{trigger:$("#c_trigger").checked,snapshot:$("#c_snapshot").checked,vflip:$("#c_vflip").checked,hmirror:$("#c_hmirror").checked,score:+$("#c_score").value,cooldown:+$("#c_cooldown").value,rearm:+$("#c_rearm").value,classes:cls});toast("Camera settings saved");load()}
+async function camLoop(){if(camOn)return;camOn=true;let n=0,t0=Date.now();
+ while($("#camera").classList.contains("on")){try{const r=await fetch("/cam.jpg?t="+Date.now());if(r.ok){const det=JSON.parse(r.headers.get("X-Det")||"[]");const b=await r.blob();const u=URL.createObjectURL(b);const im=$("#camimg");
+   await new Promise(res=>{im.onload=res;im.onerror=res;im.src=u});URL.revokeObjectURL(u);camDraw(det);n++;if(Date.now()-t0>2000){$("#camfps").textContent=(n*1000/(Date.now()-t0)).toFixed(1)+" fps";n=0;t0=Date.now()}}}catch(e){}
+  await new Promise(r=>setTimeout(r,120))}camOn=false}
+function camDraw(det){const im=$("#camimg"),cv=$("#camcv");cv.width=im.clientWidth;cv.height=im.clientHeight;const g=cv.getContext("2d");g.clearRect(0,0,cv.width,cv.height);
+ const sx=cv.width/(im.naturalWidth||320),sy=cv.height/(im.naturalHeight||240);g.lineWidth=2;g.font="13px sans-serif";
+ det.forEach(d=>{const[x0,y0,x1,y1]=d.b;const col={person:"#3ee07a",dog:"#ffb02e",cat:"#5ab0ff",face:"#ff6bd6"}[d.l]||"#fff";g.strokeStyle=col;g.fillStyle=col;
+  g.strokeRect(x0*sx,y0*sy,(x1-x0)*sx,(y1-y0)*sy);g.fillText(`${d.l} ${d.s}%`,x0*sx+3,Math.max(12,y0*sy-4))})}
 $("#pvoice").innerHTML=VOICES.map(v=>`<option value="${v[0]}">${v[0]} (${v[1]})</option>`).join("");
 $("#traits").innerHTML=TRAITS.map(t=>`<div class="trait"><span>${t[0].toUpperCase()+t.slice(1)}</span><input type="range" min="0" max="100" id="t_${t}" oninput="this.nextElementSibling.textContent=this.value"><b></b></div>`).join("");
-async function load(){S=await api("/api/state");$("#status").innerHTML=`v${S.version}${S.unhinged?" \u{1F92C}":""}<br>${S.state}`;renderSel(cur||S.active);renderFacts();$("#unh").checked=!!S.unhinged;$("#tz").value=S.tz;$("#wplace").value=S.wquery||"";$("#wunits").value=S.wunits||"F";$("#whint").textContent=S.wplace?"Billy reports weather for "+S.wplace:"No location set: Billy guesses from his internet connection.";$("#wake").innerHTML=(S.wakes||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join("");$("#wake").value=S.wake;$("#wakehint").textContent=(S.wakes||[]).length>1?"Say this to wake Billy up. Takes effect right away.":"Only Hi ESP is installed. Reflash once over USB from the web installer (leave Erase unchecked) to get the other wake words.";$("#clock").textContent=S.time?"Billy thinks it is "+S.time:"Clock not synced yet";$("#vol").value=S.volume;$("#volv").textContent=S.volume;$("#sysinfo").textContent=`Firmware ${S.version} · ${S.ip} · free RAM ${S.heap} · ${S.personas.length} personas · ${S.facts.length} memories`}
+async function load(){S=await api("/api/state");camRender();$("#status").innerHTML=`v${S.version}${S.unhinged?" \u{1F92C}":""}<br>${S.state}`;renderSel(cur||S.active);renderFacts();$("#unh").checked=!!S.unhinged;$("#tz").value=S.tz;$("#wplace").value=S.wquery||"";$("#wunits").value=S.wunits||"F";$("#whint").textContent=S.wplace?"Billy reports weather for "+S.wplace:"No location set: Billy guesses from his internet connection.";$("#wake").innerHTML=(S.wakes||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join("");$("#wake").value=S.wake;$("#wakehint").textContent=(S.wakes||[]).length>1?"Say this to wake Billy up. Takes effect right away.":"Only Hi ESP is installed. Reflash once over USB from the web installer (leave Erase unchecked) to get the other wake words.";$("#clock").textContent=S.time?"Billy thinks it is "+S.time:"Clock not synced yet";$("#vol").value=S.volume;$("#volv").textContent=S.volume;$("#sysinfo").textContent=`Firmware ${S.version} · ${S.ip} · free RAM ${S.heap} · ${S.personas.length} personas · ${S.facts.length} memories`}
 let firstLoad=true;
 function renderSel(id){if(firstLoad){firstLoad=false;const a=S.personas.find(p=>p.id==S.active);if(a)setGroup(ptype(a))}
  const ps=S.personas.filter(p=>ptype(p)==G);const opt=p=>`<option value="${p.id}">${p.name}${p.id==S.active?" ★ active":""}</option>`;
@@ -182,7 +225,10 @@ void registerWebApi() {
 
   web.on("/api/state", HTTP_GET, [] {
     JsonDocument d;
-    d["version"] = FW_VERSION;
+    d["version"] = String(FW_VERSION) + (strlen(FW_VARIANT) ? String(" ") + FW_VARIANT : String(""));
+#ifdef SASSY_CAMERA
+    if (camReady) camStateJson(d["cam"].to<JsonObject>());
+#endif
     d["ip"] = WiFi.localIP().toString();
     d["state"] = billyStateText();
     d["volume"] = volume;

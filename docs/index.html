@@ -41,6 +41,17 @@
     <div class="ver" id="ver">Loading version…</div>
   </div>
 
+  <div class="card install">
+    <h2>&#x1F4F7; SassyBass Cam</h2>
+    <p class="small">For a board with a camera plugged into the camera slot (OV2640 / OV5640). Billy wakes up when he sees a person, dog or cat, has a live view on his settings page, and can answer "what do you see?".</p>
+    <esp-web-install-button manifest="manifest-cam.json">
+      <button slot="activate">Install / Update SassyBass Cam</button>
+      <span slot="unsupported">This browser can't talk to USB devices. Use Chrome or Edge on a computer.</span>
+      <span slot="not-allowed">The page must be opened over https.</span>
+    </esp-web-install-button>
+    <p class="small">Each version updates itself over Wi-Fi on its own channel, so a Cam fish stays a Cam fish. Switch versions by installing the other one here (leave Erase unchecked).</p>
+  </div>
+
   <div class="card">
     <h2>How to install</h2>
     <ol>

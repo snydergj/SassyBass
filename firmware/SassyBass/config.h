@@ -10,7 +10,14 @@
 // fw_version.h is overwritten by the GitHub Actions build with the release tag.
 // Local builds report "dev" and never auto-update (so your test builds stick).
 #include "fw_version.h"
+#ifdef SASSY_CAMERA                       // camera build follows its own update channel
+#define UPDATE_URL      "https://snydergj.github.io/SassyBass/version-cam.json"
+#define FW_VARIANT      "cam"
+#else
 #define UPDATE_URL      "https://snydergj.github.io/SassyBass/version.json"
+#define FW_VARIANT      ""
+#endif
+#define MODELS_URL      "https://snydergj.github.io/SassyBass/models/"
 #define UPDATE_EVERY_MS (24UL * 60 * 60 * 1000)   // also re-check once a day while idle
 
 // ---------- Gemini ----------

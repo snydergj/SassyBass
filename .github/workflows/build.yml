@@ -80,10 +80,13 @@ jobs:
       - name: Compile camera build (SassyBass Cam)
         run: |
           set -o pipefail
+          # Same source in a copy of the sketch folder with its own partition table (bigger app slots)
+          mkdir -p /tmp/cam && cp -r "$SKETCH" /tmp/cam/SassyBass && cp tools/partitions_cam.csv /tmp/cam/SassyBass/partitions.csv
           arduino-cli compile --fqbn "$FQBN" --build-path build-cam \
             --build-property "compiler.cpp.extra_flags=-DSASSY_CAMERA" \
             --build-property "compiler.c.extra_flags=-DSASSY_CAMERA" \
-            "$SKETCH" 2>&1 | tee compile.log
+            --build-property "upload.maximum_size=4718592" \
+            /tmp/cam/SassyBass 2>&1 | tee compile.log
           echo "::notice::camera build: $(grep -m1 'Sketch uses' compile.log)"
 
       - name: Report compile errors
@@ -98,6 +101,7 @@ jobs:
           mkdir -p out
           cp build/SassyBass.ino.bin build/SassyBass.ino.bootloader.bin build/SassyBass.ino.partitions.bin build/boot_app0.bin out/
           cp build-cam/SassyBass.ino.bin out/SassyBass-cam.ino.bin
+          cp build-cam/SassyBass.ino.partitions.bin out/SassyBass-cam.partitions.bin
           # Camera detection models (ESP-DL 3.3.11, the version the core links), downloaded by fish on first use
           git clone -q --filter=blob:none --no-checkout https://github.com/espressif/esp-dl /tmp/esp-dl
           git -C /tmp/esp-dl sparse-checkout set --no-cone /models/pedestrian_detect/models/s3/ /models/cat_detect/models/s3/ /models/dog_detect/models/s3/ /models/human_face_detect/models/s3/
@@ -147,6 +151,8 @@ jobs:
           for part in m["builds"][0]["parts"]:
               if part["path"].endswith("SassyBass.ino.bin"):
                   part["path"] = "firmware/SassyBass-cam.ino.bin"
+              if part["path"].endswith("SassyBass.ino.partitions.bin"):
+                  part["path"] = "firmware/SassyBass-cam.partitions.bin"
           json.dump(m, open("docs/manifest-cam.json", "w"), indent=2)
           PY
           git config user.name "github-actions[bot]"

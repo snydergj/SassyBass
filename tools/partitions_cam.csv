@@ -1,0 +1,11 @@
+# SassyBass Cam: bigger app slots (4.5 MB each) for the camera + ESP-DL code.
+# Speech models stay at 0xC10000; the settings filesystem moves (installing Cam over
+# the standard build starts with fresh personas - download a backup first).
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,       0x9000,   0x5000,
+otadata,  data, ota,       0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000, 0x480000,
+app1,     app,  ota_1,   0x490000, 0x480000,
+spiffs,   data, spiffs,  0x910000, 0x300000,
+model,    data, spiffs,  0xC10000, 0x3E0000,
+coredump, data, coredump,0xFF0000,  0x10000,

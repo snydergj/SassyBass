@@ -278,7 +278,10 @@ void camLoadModels() {
     if (want && !m.det) {
       String p = String("/littlefs") + modelPath(m);
       Log.printf("[cam] loading %s model (internal free %u)\n", m.label, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+      heap_caps_malloc_extmem_enable(0);      // the model's hundreds of small objects -> PSRAM, not internal RAM
       m.det = new CamDetector(p.c_str(), m.pico);
+      heap_caps_malloc_extmem_enable(2048);
+      Log.printf("[cam] %s model loaded (internal free %u)\n", m.label, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     } else if (!want && m.det) {
       delete m.det; m.det = nullptr;
       Log.printf("[cam] unloaded %s model\n", m.label);

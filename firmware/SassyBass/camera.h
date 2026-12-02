@@ -72,7 +72,7 @@ public:
   CamDetector(const char *path, bool pico) {
     m_model = new dl::Model(path, fbs::MODEL_LOCATION_IN_SDCARD);   // "SD card" = any file path (LittleFS here)
     m_model->minimize();
-    const std::vector<std::vector<int>> anchors = {{8, 8, 4, 4}, {16, 16, 8, 8}, {32, 32, 16, 16}};
+    const std::vector<dl::detect::anchor_point_stage_t> anchors = {{8, 8, 4, 4}, {16, 16, 8, 8}, {32, 32, 16, 16}};
     if (pico) {
       m_image_preprocessor = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {1, 1, 1});
       m_postprocessor = new dl::detect::PicoPostprocessor(m_model, m_image_preprocessor, 0.35f, 0.5f, 10, anchors);
@@ -135,6 +135,8 @@ bool camModelsMissing() {
     if (camClassOn(m.id) && !LittleFS.exists(modelPath(m))) return true;
   return false;
 }
+
+void camApplySettings();
 
 // Called from loop() with the wake engine stopped (TLS needs the RAM).
 bool camDownloadModels() {

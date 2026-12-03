@@ -246,6 +246,25 @@ void camNeededFiles(std::vector<String> &out) {
   if (camWantRecog()) out.push_back(FACEID_FILE);
 }
 
+// Delete model files nothing needs any more (the Cam build's storage is only 3 MB).
+void camPruneModels() {
+  std::vector<String> need; camNeededFiles(need);
+  File dir = LittleFS.open("/models");
+  if (!dir) return;
+  std::vector<String> drop;
+  for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    String n = f.name();
+    bool keep = false;
+    for (auto &x : need) if (n == x) keep = true;
+    if (!keep) drop.push_back(n);
+  }
+  dir.close();
+  for (auto &n : drop) { LittleFS.remove("/models/" + n); Log.printf("[cam] deleted unused model %s\n", n.c_str()); }
+}
+
+size_t storageFree() { return LittleFS.totalBytes() - LittleFS.usedBytes(); }
+#define STORAGE_RESERVE (160 * 1024)    // always leave room for settings, personas, memory, faces
+
 bool camModelsMissing() {
   std::vector<String> f; camNeededFiles(f);
   for (auto &n : f) if (!LittleFS.exists(modelPath(n.c_str()))) return true;
@@ -258,7 +277,7 @@ void camApplySettings();
 bool camDownloadModels() {
   bool ok = true;
   LittleFS.mkdir("/models");
-  LittleFS.remove("/models/face.espdl");          // old single-stage face model (1.0.25-1.0.29)
+  camPruneModels();
   std::vector<String> files; camNeededFiles(files);
   for (auto &file : files) {
     if (LittleFS.exists(modelPath(file.c_str()))) continue;
@@ -273,6 +292,12 @@ bool camDownloadModels() {
     int code = http.GET();
     int len = http.getSize();
     if (code != 200) { Log.printf("[cam] model download failed (%d)\n", code); http.end(); ok = false; continue; }
+    if (len > 0 && (size_t)len + STORAGE_RESERVE > storageFree()) {
+      Log.printf("[cam] not enough storage for %s (%d KB needed, %u KB free) - turn off some classes\n", file.c_str(),
+                 len / 1024, (unsigned)(storageFree() / 1024));
+      camStatus = "not enough storage for " + file + " - turn off dog or cat detection";
+      http.end(); ok = false; continue;
+    }
     String tmp = modelPath(file.c_str()) + ".part";
     File f = LittleFS.open(tmp, "w");
     int got = f ? http.writeToStream(&f) : -1;
@@ -285,7 +310,8 @@ bool camDownloadModels() {
     LittleFS.rename(tmp, modelPath(file.c_str()));
     Log.printf("[cam] saved %s (%d bytes)\n", file.c_str(), got);
   }
-  camStatus = ok ? "" : "model download failed - will retry";
+  if (ok) camStatus = "";
+  else if (!camStatus.startsWith("not enough")) camStatus = "model download failed - will retry";
   camApplySettings();
   return ok;
 }
@@ -673,6 +699,7 @@ void camStateJson(JsonObject o) {
     x["id"] = m.id; x["have"] = modelHave(m); x["loaded"] = m.det != nullptr;
   }
   o["recog"] = camFeat != nullptr;
+  o["storage"] = String((LittleFS.usedBytes()) / 1024) + " of " + String(LittleFS.totalBytes() / 1024) + " KB used";
   o["seen"] = (millis() - camSeenAt < 5000) ? camSeenName : "";
 }
 
@@ -783,7 +810,7 @@ void camRegisterWeb(WebServer &web) {
         for (auto &m : camModels) if (v == m.id) a.add(m.id);
     }
     c["score"] = constrain((int)(c["score"] | 60), 20, 95);
-    savePersonas();
+    if (!savePersonas()) { web.send(507, "text/plain", "Couldn't save: Billy's storage is full"); return; }
     camSafeMode = false;
     camStatus = "";
     camApplySettings();

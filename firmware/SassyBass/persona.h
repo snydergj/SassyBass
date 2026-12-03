@@ -184,12 +184,24 @@ bool readJsonFile(const char *path, JsonDocument &doc) {
   return !e;
 }
 
+// Write to a temp file and only replace the real one if every byte made it
+// (a full flash used to leave an empty file -> presets on the next boot).
 bool writeJsonFile(const char *path, JsonDocument &doc) {
   String tmp = String(path) + ".tmp";
+  size_t need = measureJson(doc);
   File f = LittleFS.open(tmp, "w");
-  if (!f) return false;
-  serializeJson(doc, f);
+  if (!f) { Log.printf("!! can't write %s (storage full?)\n", path); return false; }
+  size_t wrote = serializeJson(doc, f);
   f.close();
+  File chk = LittleFS.open(tmp, "r");
+  size_t onDisk = chk ? chk.size() : 0;
+  if (chk) chk.close();
+  if (wrote != need || onDisk != need) {
+    LittleFS.remove(tmp);
+    Log.printf("!! saving %s failed: storage full (%u of %u bytes written, %u KB free)\n", path, (unsigned)onDisk,
+               (unsigned)need, (unsigned)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024));
+    return false;
+  }
   LittleFS.remove(path);
   return LittleFS.rename(tmp, path);
 }
@@ -200,14 +212,14 @@ void resetPersonasToPresets() {
   writeJsonFile("/personas.json", personasDoc);
 }
 
-void savePersonas() {
+bool savePersonas() {
   if (personasDoc.overflowed() || !personasDoc["personas"].is<JsonArray>() || personasDoc["personas"].size() == 0) {
     Log.println("!! not saving personas: data incomplete (out of memory?)");
-    return;
+    return false;
   }
-  writeJsonFile("/personas.json", personasDoc);
+  return writeJsonFile("/personas.json", personasDoc);
 }
-void saveMemory()   { writeJsonFile("/memory.json", memoryDoc); }
+bool saveMemory()   { return writeJsonFile("/memory.json", memoryDoc); }
 
 void storageBegin() {
   if (!LittleFS.begin(true)) { Log.println("!! Flash storage failed - using built-in presets"); }

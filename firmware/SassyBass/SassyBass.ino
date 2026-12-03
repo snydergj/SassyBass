@@ -973,6 +973,7 @@ void setup() {
   checkForUpdate();
 #ifdef SASSY_CAMERA
   if (camBegin()) {
+    camPruneModels();
     if (camModelsMissing()) camDownloadModels();
     camLoadModelsGuarded();   // before the wake engine takes its share of RAM
     camStartTask();
@@ -1146,6 +1147,7 @@ void loop() {
 #ifdef SASSY_CAMERA
     if (camNeedDownload || camModelsDirty) {
       wakeStop(); camPauseAndWait();
+      camPruneModels();
       if (camNeedDownload) { camNeedDownload = false; camDownloadModels(); }
       camLoadModelsGuarded();
       wakeStart(); camSetDetecting(true);

@@ -8,6 +8,7 @@
 #include "persona.h"
 #include "logtee.h"
 #include "weather.h"
+#define SAVE_OR_FAIL() if (!savePersonas()) { web.send(507, "text/plain", "Couldn't save: Billy's storage is full"); return; }
 
 extern WebServer web;
 #ifdef SASSY_CAMERA
@@ -190,7 +191,7 @@ function camRender(){const C=S.cam;if(!C)return;$("#camnav").style.display="";co
  document.querySelectorAll(".sen").forEach(e=>{const v=q[e.dataset.k]??def[e.dataset.k];if(e.type=="checkbox")e.checked=!!v;else{e.value=v;if(e.type=="range")e.nextElementSibling.textContent=v}});
  $("#people").innerHTML=(c.people||[]).map(p=>`<div class="row" style="align-items:center;margin:6px 0"><b style="flex:0 0 auto">${esc(p.name)}</b><span class="hint" style="flex:1;margin:0 8px">${(p.ids||[]).length} photo(s)${p.notes?" · "+esc(p.notes):""}</span><button class="s" style="flex:0 0 auto" onclick="camForget('${esc(p.name).replace(/'/g,"\\'")}')">Forget</button></div>`).join("")||'<div class="hint">Nobody yet.</div>';$("#c_cooldown").value=c.cooldown;$("#c_rearm").value=c.rearm;
  document.querySelectorAll(".ccls").forEach(e=>e.checked=c.classes.includes(e.value));
- $("#cammodels").textContent=C.status||("Models: "+C.models.filter(m=>m.loaded).map(m=>m.id).join(", ")||"none loaded");
+ $("#cammodels").textContent=(C.status||("Models: "+(C.models.filter(m=>m.loaded).map(m=>m.id).join(", ")||"none loaded")))+(C.storage?" · storage "+C.storage:"");
  $("#camhint").textContent=`${C.sensor} · `+(C.detecting?"detection running":"detection paused while Billy is chatting")}
 function esc(s){return String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 async function camForget(n){if(!confirm("Forget "+n+"?"))return;await api("/api/cam/forget",{name:n});toast("Forgot "+n);load()}
@@ -312,7 +313,7 @@ void registerWebApi() {
     JsonObject b = p["backstory"].to<JsonObject>();
     for (const char *k : {"origin", "species", "caught", "purpose", "awakening", "callsign", "hometown", "aircraft", "career", "hours", "story"})
       if (in["backstory"][k].is<const char *>() && strlen(in["backstory"][k] | "")) b[k] = (in["backstory"][k] | "");
-    savePersonas();
+    SAVE_OR_FAIL();
     if (id == activePersona()["id"].as<String>()) personaSwitchPending = true;
     Log.println("[web] saved persona " + p["name"].as<String>());
     PDoc r; r["id"] = id; sendJson(r);
@@ -326,7 +327,7 @@ void registerWebApi() {
     for (size_t i = 0; i < arr.size(); i++)
       if (id == arr[i]["id"].as<String>()) { arr.remove(i); break; }
     if (findPersona(personasDoc["active"] | "").isNull()) personasDoc["active"] = arr[0]["id"].as<String>();
-    savePersonas();
+    SAVE_OR_FAIL();
     web.send(200, "text/plain", "ok");
   });
 
@@ -335,7 +336,7 @@ void registerWebApi() {
     String id = in["id"] | "";
     if (findPersona(id).isNull()) { web.send(404, "text/plain", "no such persona"); return; }
     personasDoc["active"] = id;
-    savePersonas();
+    SAVE_OR_FAIL();
     personaSwitchPending = true;
     Log.println("[web] active persona: " + activeName());
     web.send(200, "text/plain", "ok");
@@ -355,7 +356,7 @@ void registerWebApi() {
   web.on("/api/unhinged", HTTP_POST, [] {
     PDoc in; if (!readBody(in)) return;
     personasDoc["unhinged"] = (bool)(in["on"] | false);
-    savePersonas();
+    SAVE_OR_FAIL();
     personaSwitchPending = true;     // reconnect so the new rules apply right away
     Log.printf("[web] unhinged mode %s\n", (personasDoc["unhinged"] | false) ? "ON" : "off");
     web.send(200, "text/plain", "ok");
@@ -384,7 +385,7 @@ void registerWebApi() {
     String tz = in["tz"] | DEFAULT_TZ;
     if (tz.length() < 3 || tz.length() > 60) { web.send(400, "text/plain", "bad tz"); return; }
     personasDoc["tz"] = tz;
-    savePersonas();
+    SAVE_OR_FAIL();
     applyTimezone();
     personaSwitchPending = true;     // reconnect so the new time applies right away
     Log.printf("[web] time zone %s -> %s\n", tz.c_str(), localTimeText().c_str());
@@ -421,7 +422,7 @@ void registerWebApi() {
       web.send(500, "text/plain", "Billy ran out of memory restoring - nothing changed"); return;
     }
     if (in["memory"]["facts"].is<JsonArray>()) memoryDoc.set(in["memory"]);
-    savePersonas(); saveMemory();
+    SAVE_OR_FAIL(); saveMemory();
     personaSwitchPending = true;
     Log.println("[web] backup restored");
     web.send(200, "text/plain", "ok");

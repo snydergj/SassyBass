@@ -11,6 +11,7 @@
 #define SAVE_OR_FAIL() if (!savePersonas()) { web.send(507, "text/plain", "Couldn't save: Billy's storage is full"); return; }
 
 extern WebServer web;
+void servoStateJson(JsonObject o);
 #ifdef SASSY_CAMERA
 extern bool camReady;
 void camStateJson(JsonObject o);
@@ -133,6 +134,11 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
 </div></div>
 </section>
 <section id="billy" class="tab">
+ <div class="card"><h2>Servo setup</h2>
+  <div class="hint" id="sv_status">Checking for the servo board...</div>
+  <label>Servo board address</label><select id="sv_addr"><option value="65">0x41 (A0 bridged)</option><option value="66">0x42 (A1)</option><option value="67">0x43 (A0+A1)</option><option value="68">0x44 (A2)</option></select>
+  <div id="sv_parts"></div>
+  <div class="hint">Before fitting a horn: tap <b>Center 90&deg;</b>, wait for the servo to stop, then press the horn on. With the bracket fitted, nudge it to each end of travel and save it as <b>In</b> (resting) and <b>Out</b>. Stop short of where it binds or buzzes.</div></div>
  <div class="card"><h2>Unhinged mode &#x1F92C;</h2>
   <label class="row" style="color:var(--ink);font-size:1em"><input type="checkbox" id="unh" style="width:auto;flex:0 0 auto;transform:scale(1.4);margin-right:10px">Billy swears, gets crude and roasts harder</label>
   <div class="hint">For adults. Applies to every persona. Google's own safety filters still apply, so he may hold back on the worst stuff.</div></div>
@@ -196,6 +202,30 @@ function camRender(){const C=S.cam;if(!C)return;$("#camnav").style.display="";co
 function esc(s){return String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 async function camForget(n){if(!confirm("Forget "+n+"?"))return;await api("/api/cam/forget",{name:n});toast("Forgot "+n);load()}
 async function camSensorSave(){const o={};document.querySelectorAll(".sen").forEach(e=>o[e.dataset.k]=e.type=="checkbox"?e.checked:+e.value);await api("/api/cam",{sensor:o})}
+// ---- servo setup
+const SVP=[["head","Head"],["tail","Tail"]];let svBuilt=false,svT={};
+function svMove(part,angle){angle=Math.max(0,Math.min(180,Math.round(angle)));$("#sv_"+part+"_a").textContent=angle+"\u00B0";$("#sv_"+part+"_r").value=angle;
+ clearTimeout(svT[part]);svT[part]=setTimeout(()=>api("/api/servo/move",{ch:+$("#sv_"+part+"_ch").value,angle}).catch(e=>toast(e.message)),60)}
+function svCur(part){return +$("#sv_"+part+"_r").value}
+function svRender(){const V=S.servo;if(!V)return;const c=V.cfg||{};
+ $("#sv_status").textContent=V.ok?"Servo board found \u2714":"Servo board not found. Check SDA/SCL/3.3V/GND, the 5V on the green terminal, and that A0 is bridged (address 0x41).";
+ $("#sv_addr").value=c.addr||65;
+ if(!svBuilt){svBuilt=true;$("#sv_parts").innerHTML=SVP.map(([k,n])=>`<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px">
+  <div class="row"><h2 style="margin:0;flex:0 0 auto">${n}</h2><span style="flex:0 0 auto;margin-left:auto;font-size:1.8em;font-weight:700;font-variant-numeric:tabular-nums" id="sv_${k}_a">90\u00B0</span></div>
+  <div class="row"><label style="flex:0 0 auto;margin:0 8px 0 0">Channel</label><select id="sv_${k}_ch" style="flex:0 0 80px">${[...Array(16).keys()].map(i=>`<option>${i}</option>`).join("")}</select><span class="hint" id="sv_${k}_lim" style="margin-left:8px"></span></div>
+  <input type="range" id="sv_${k}_r" min="0" max="180" value="90" style="width:100%;margin:12px 0;height:34px">
+  <div class="row"><button class="s" data-p="${k}" data-d="-5">-5</button><button class="s" data-p="${k}" data-d="-1">-1</button><button class="s" data-p="${k}" data-d="1">+1</button><button class="s" data-p="${k}" data-d="5">+5</button></div>
+  <div class="row" style="margin-top:8px"><button class="b" data-p="${k}" data-go="90">Center 90&deg;</button><button class="s" data-p="${k}" data-go="0">0&deg;</button><button class="s" data-p="${k}" data-go="180">180&deg;</button><button class="d" data-p="${k}" data-limp="1">Limp</button></div>
+  <div class="row" style="margin-top:8px"><button class="s" data-p="${k}" data-save="rest">Save as In</button><button class="s" data-p="${k}" data-save="out">Save as Out</button><button class="s" data-p="${k}" data-test="1">Test In &harr; Out</button></div></div>`).join("");
+  SVP.forEach(([k])=>{$("#sv_"+k+"_r").oninput=e=>svMove(k,+e.target.value);$("#sv_"+k+"_ch").onchange=e=>api("/api/servo/cfg",{[k]:{ch:+e.target.value}}).then(load)});
+  document.querySelectorAll("#sv_parts button").forEach(b=>b.onclick=async()=>{const k=b.dataset.p,cf=(S.servo.cfg||{})[k]||{};
+   if(b.dataset.d)svMove(k,svCur(k)+ +b.dataset.d);
+   else if(b.dataset.go)svMove(k,+b.dataset.go);
+   else if(b.dataset.limp)api("/api/servo/move",{ch:+$("#sv_"+k+"_ch").value,off:true}).then(()=>toast("Limp"));
+   else if(b.dataset.save){await api("/api/servo/cfg",{[k]:{[b.dataset.save]:svCur(k)}});toast(`${k} ${b.dataset.save=="rest"?"In":"Out"} = ${svCur(k)}\u00B0`);load()}
+   else if(b.dataset.test){for(let i=0;i<2;i++){svMove(k,cf.out??90);await new Promise(r=>setTimeout(r,900));svMove(k,cf.rest??90);await new Promise(r=>setTimeout(r,900))}}});
+  $("#sv_addr").onchange=e=>api("/api/servo/cfg",{addr:+e.target.value}).then(r=>{toast(r);load()})}
+ SVP.forEach(([k])=>{const p=c[k]||{};$("#sv_"+k+"_ch").value=p.ch??(k=="head"?0:1);$("#sv_"+k+"_lim").textContent=`In ${p.rest??"-"}\u00B0 \u00B7 Out ${p.out??"-"}\u00B0`})}
 async function camSave(){const cls=[...document.querySelectorAll(".ccls")].filter(e=>e.checked).map(e=>e.value);
  await api("/api/cam",{trigger:$("#c_trigger").checked,snapshot:$("#c_snapshot").checked,vflip:$("#c_vflip").checked,hmirror:$("#c_hmirror").checked,score:+$("#c_score").value,match:+$("#c_match").value,cooldown:+$("#c_cooldown").value,rearm:+$("#c_rearm").value,classes:cls});toast("Camera settings saved");load()}
 async function camLoop(){if(camOn)return;camOn=true;let n=0,t0=Date.now();
@@ -208,7 +238,7 @@ function camDraw(det){const im=$("#camimg"),cv=$("#camcv");cv.style.left=im.offs
   g.strokeRect(x0*sx,y0*sy,(x1-x0)*sx,(y1-y0)*sy);g.fillText(`${d.l} ${d.s}%`,x0*sx+3,Math.max(12,y0*sy-4))})}
 $("#pvoice").innerHTML=VOICES.map(v=>`<option value="${v[0]}">${v[0]} (${v[1]})</option>`).join("");
 $("#traits").innerHTML=TRAITS.map(t=>`<div class="trait"><span>${t[0].toUpperCase()+t.slice(1)}</span><input type="range" min="0" max="100" id="t_${t}" oninput="this.nextElementSibling.textContent=this.value"><b></b></div>`).join("");
-async function load(){S=await api("/api/state");camRender();$("#status").innerHTML=`v${S.version}${S.unhinged?" \u{1F92C}":""}<br>${S.state}`;renderSel(cur||S.active);renderFacts();$("#unh").checked=!!S.unhinged;$("#tz").value=S.tz;$("#wplace").value=S.wquery||"";$("#wunits").value=S.wunits||"F";$("#whint").textContent=S.wplace?"Billy reports weather for "+S.wplace:"No location set: Billy guesses from his internet connection.";$("#wake").innerHTML=(S.wakes||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join("");$("#wake").value=S.wake;$("#wakehint").textContent=(S.wakes||[]).length>1?"Say this to wake Billy up. Takes effect right away.":"Only Hi ESP is installed. Reflash once over USB from the web installer (leave Erase unchecked) to get the other wake words.";$("#clock").textContent=S.time?"Billy thinks it is "+S.time:"Clock not synced yet";$("#vol").value=S.volume;$("#volv").textContent=S.volume;$("#sysinfo").textContent=`Firmware ${S.version} · ${S.ip} · free RAM ${S.heap} · ${S.personas.length} personas · ${S.facts.length} memories`}
+async function load(){S=await api("/api/state");camRender();svRender();$("#status").innerHTML=`v${S.version}${S.unhinged?" \u{1F92C}":""}<br>${S.state}`;renderSel(cur||S.active);renderFacts();$("#unh").checked=!!S.unhinged;$("#tz").value=S.tz;$("#wplace").value=S.wquery||"";$("#wunits").value=S.wunits||"F";$("#whint").textContent=S.wplace?"Billy reports weather for "+S.wplace:"No location set: Billy guesses from his internet connection.";$("#wake").innerHTML=(S.wakes||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join("");$("#wake").value=S.wake;$("#wakehint").textContent=(S.wakes||[]).length>1?"Say this to wake Billy up. Takes effect right away.":"Only Hi ESP is installed. Reflash once over USB from the web installer (leave Erase unchecked) to get the other wake words.";$("#clock").textContent=S.time?"Billy thinks it is "+S.time:"Clock not synced yet";$("#vol").value=S.volume;$("#volv").textContent=S.volume;$("#sysinfo").textContent=`Firmware ${S.version} · ${S.ip} · free RAM ${S.heap} · ${S.personas.length} personas · ${S.facts.length} memories`}
 let firstLoad=true;
 function renderSel(id){if(firstLoad){firstLoad=false;const a=S.personas.find(p=>p.id==S.active);if(a)setGroup(ptype(a))}
  const ps=S.personas.filter(p=>ptype(p)==G);const opt=p=>`<option value="${p.id}">${p.name}${p.id==S.active?" ★ active":""}</option>`;
@@ -279,6 +309,7 @@ void registerWebApi() {
     d["volume"] = volume;
     d["unhinged"] = personasDoc["unhinged"] | false;
     d["tz"] = currentTz();
+    servoStateJson(d["servo"].to<JsonObject>());
     d["wquery"] = personasDoc["weather"]["query"] | "";
     d["wplace"] = personasDoc["weather"]["place"] | "";
     d["wunits"] = weatherUnits();

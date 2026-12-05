@@ -38,6 +38,7 @@ extern "C" {
 #include "persona.h"
 #include "weather.h"
 #include "webui.h"
+#include "servo.h"
 #include "camera.h"
 #include "mbedtls/platform.h"
 
@@ -923,6 +924,7 @@ void setup() {
   motorsInit();
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
   tcaInit();
+  servoBegin();             // PCA9685 servo board, if fitted (optional)
 
   i2s.setPins(I2S_BCLK_PIN, I2S_WS_PIN, I2S_DOUT_PIN, I2S_DIN_PIN, I2S_MCLK_PIN);
   if (!i2s.begin(I2S_MODE_STD, I2S_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO))
@@ -1094,6 +1096,7 @@ void startStationWeb() {
   web.on("/in.wav", HTTP_GET, [] { sendWav(capIn, capInLen, API_OUT_RATE); });
   web.on("/out.wav", HTTP_GET, [] { sendWav(capOut, capOutLen, I2S_RATE); });
   registerWebApi();
+  servoRegisterWeb(web);
 #ifdef SASSY_CAMERA
   camRegisterWeb(web);
 #endif

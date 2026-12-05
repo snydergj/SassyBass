@@ -27,8 +27,8 @@ JsonObject servoCfg() {
   if (s.isNull()) {
     s = personasDoc["servo"].to<JsonObject>();
     s["addr"] = 0x41;
-    JsonObject h = s["head"].to<JsonObject>(); h["ch"] = 0; h["rest"] = 90; h["out"] = 90;
-    JsonObject t = s["tail"].to<JsonObject>(); t["ch"] = 1; t["rest"] = 90; t["out"] = 90;
+    JsonObject h = s["head"].to<JsonObject>(); h["ch"] = 0; h["rest"] = 30; h["out"] = 90;
+    JsonObject t = s["tail"].to<JsonObject>(); t["ch"] = 1; t["rest"] = 155; t["out"] = 85;
   }
   return s;
 }

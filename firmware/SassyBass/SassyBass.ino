@@ -39,6 +39,7 @@ extern "C" {
 #include "weather.h"
 #include "webui.h"
 #include "servo.h"
+#include "music.h"
 #include "camera.h"
 #include "mbedtls/platform.h"
 
@@ -191,9 +192,14 @@ void drive(int in1, int in2, int speed) {      // speed -255..255, 0 = coast
   else            { ledcWrite(in1, 0);     ledcWrite(in2, -speed); }
 }
 void mouth(bool open) { drive(MOUTH_IN1, MOUTH_IN2, open ? MOUTH_DUTY : 0); }
-void headOut()   { drive(BODY_IN1, BODY_IN2, BODY_DUTY); }
-void tailOut()   { drive(BODY_IN1, BODY_IN2, -BODY_DUTY); }
-void bodyRelax() { drive(BODY_IN1, BODY_IN2, 0); }
+// Head/tail: servos on the PCA9685 if it's fitted and calibrated, otherwise the
+// original single body motor (forward = head, reverse = tail).
+extern volatile bool servoAnimOk;
+void servoHeadOut(); void servoTailOut(); void servoRelax(); void servoTailFlick(uint32_t holdMs);
+void headOut()   { if (servoAnimOk) servoHeadOut(); else drive(BODY_IN1, BODY_IN2, BODY_DUTY); }
+void tailOut()   { if (servoAnimOk) servoTailOut(); else drive(BODY_IN1, BODY_IN2, -BODY_DUTY); }
+void bodyRelax() { if (servoAnimOk) servoRelax(); else drive(BODY_IN1, BODY_IN2, 0); }
+void tailFlick() { if (servoAnimOk) servoTailFlick(120); }   // servos only (the DC motor would pull the head in)
 
 void testMotor(const String &which) {
   if (which == "mouth") { for (int i = 0; i < 3; i++) { mouth(true); delay(200); mouth(false); delay(200); } }
@@ -504,6 +510,15 @@ String runTool(const String &name, const char *callJson) {
   if (pr.length()) return pr;
   size_t l;
   if (name == "end_conversation") { requestEnd(); return "ok, ending after your goodbye"; }
+  if (name == "list_songs") return musicListForAi();
+  if (name == "play_song") {
+    char *nm = findStr(callJson, "name", l);
+    String file = songFind(nm ? String(nm, l) : String(""));
+    if (file.isEmpty()) return "no songs on the SD card yet - tell them to upload MP3s on Billy's web page";
+    songPending = file;
+    requestEnd();
+    return "Queued '" + songTitle(file) + "'. It starts the moment you finish talking, so give it a one-sentence intro now.";
+  }
 #ifdef SASSY_CAMERA
   if (name == "look") {
     String b64;
@@ -592,7 +607,8 @@ void handleToolCall(char *msg) {
     if (id.length()) responses += "\"id\":\"" + id + "\",";
     // get_weather is a blocking tool: Gemini waits for the answer and then says it.
     // The others are NON_BLOCKING and answered SILENT so Billy doesn't repeat himself.
-    String sched = (name == "get_weather" || name == "look") ? "" : ",\"scheduling\":\"SILENT\"";
+    bool spoken = name == "get_weather" || name == "look" || name == "list_songs" || name == "play_song";   // Gemini waits for these and talks about the result
+    String sched = spoken ? "" : ",\"scheduling\":\"SILENT\"";
     responses += "\"name\":\"" + name + "\",\"response\":{\"result\":\"" + jsonEscape(result.c_str()) + "\"" + sched + "}}";
     const char *close = strchr(p, ']');                  // stop at the end of the functionCalls array
     const char *nextObj = strchr(p, '{');
@@ -608,6 +624,7 @@ void handleToolCall(char *msg) {
 void sendSetup() {
   String tools = FPSTR(TOOL_DECLS);
   tools.replace("\"functionDeclarations\":[", String("\"functionDeclarations\":[") + FPSTR(WEATHER_TOOL_DECL) + FPSTR(PERSONA_TOOL_DECLS));
+  if (sdOk) tools.replace("\"functionDeclarations\":[", String("\"functionDeclarations\":[") + FPSTR(MUSIC_TOOL_DECLS));
 #ifdef SASSY_CAMERA
   if (camReady)
     tools.replace("\"functionDeclarations\":[", "\"functionDeclarations\":["
@@ -901,6 +918,49 @@ bool setWakeWord(const String &id) {
 }
 
 bool billyChatting() { return mode == CHATTING; }
+void songRequest(const String &file) { if (file.length()) songPending = file; }
+
+// Song playback from the idle state: wake word, camera and chats wait until it's over.
+// Returns true while a song owns the loop.
+bool songService(uint32_t now, bool click) {
+  static uint32_t nextHeadMove = 0, headBackAt = 0, lastBeatSeen = 0, lastFlick = 0, quietSince = 0;
+  if (!songPlaying && songPending.length()) {
+    String f = songPending; songPending = "";
+    wakeStop();
+#ifdef SASSY_CAMERA
+    camSetDetecting(false);
+#endif
+    if (!songStart(f)) { listenForWake(); return false; }
+    setLed(30, 0, 40);
+    headOut();
+    nextHeadMove = now + 9000 + esp_random() % 6000; headBackAt = 0; quietSince = 0;
+    return true;
+  }
+  if (!songPlaying) return false;
+  if (click || wakeHeard) { wakeHeard = false; Log.println("[song] stopped"); songStop(); }
+  // body: head out while singing, tail on the beat, the odd head bob
+  if (songBeatAt != lastBeatSeen) {
+    lastBeatSeen = songBeatAt;
+    if (now - lastFlick > 380) { tailFlick(); lastFlick = now; }
+  }
+  if (songLevel < 4) { if (!quietSince) quietSince = now; } else quietSince = 0;
+  bool quiet = quietSince && now - quietSince > 1500;
+  if (headBackAt && now > headBackAt) { headBackAt = 0; if (!quiet) headOut(); }
+  else if (!headBackAt && now > nextHeadMove) {
+    bodyRelax(); headBackAt = now + 1200; nextHeadMove = now + 9000 + esp_random() % 7000;
+  }
+  static bool wasQuiet = false;
+  if (quiet && !wasQuiet) bodyRelax(); else if (!quiet && wasQuiet && !headBackAt) headOut();
+  wasQuiet = quiet;
+  // finished: decoder done and the speaker has drained
+  if (!songDecoding && xStreamBufferIsEmpty(playBuf) && !speechPlaying) {
+    songPlaying = false;
+    Log.printf("[song] finished %s\n", songNow.c_str());
+    songNow = "";
+    listenForWake();      // relaxes the body, restarts wake word + camera
+  }
+  return true;
+}
 
 // ---------------------------------------------------------------- setup
 void setup() {
@@ -925,6 +985,8 @@ void setup() {
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
   tcaInit();
   servoBegin();             // PCA9685 servo board, if fitted (optional)
+  servoStartTask();
+  sdBegin();                // micro-SD for songs (optional)
 
   i2s.setPins(I2S_BCLK_PIN, I2S_WS_PIN, I2S_DOUT_PIN, I2S_DIN_PIN, I2S_MCLK_PIN);
   if (!i2s.begin(I2S_MODE_STD, I2S_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO))
@@ -1097,6 +1159,7 @@ void startStationWeb() {
   web.on("/out.wav", HTTP_GET, [] { sendWav(capOut, capOutLen, I2S_RATE); });
   registerWebApi();
   servoRegisterWeb(web);
+  musicRegisterWeb(web);
 #ifdef SASSY_CAMERA
   camRegisterWeb(web);
 #endif
@@ -1139,6 +1202,7 @@ void loop() {
 
   if (mode == WAKE_LISTEN) {
     personaSwitchPending = false;       // applies automatically at the next chat
+    if (songService(now, click)) { delay(5); return; }
     static uint32_t lastUpdateCheck = 0;
     if (lastUpdateCheck == 0) lastUpdateCheck = now;   // boot already checked
     if (now - lastUpdateCheck > UPDATE_EVERY_MS) {
@@ -1221,6 +1285,11 @@ void loop() {
   if (billyTalking) {
     lastBillyAudio = now;
     if (!wasTalking) { headOut(); setLed(0, 40, 0); }  // head out while he talks
+    static uint32_t nextFlick = 0;      // servos: the odd tail flick while talking
+    if (servoAnimOk && speechPlaying && now > nextFlick) {
+      if (nextFlick) tailFlick();
+      nextFlick = now + 2500 + esp_random() % 4000;
+    }
   } else if (now - lastBillyAudio > MIC_HOLDOFF_MS) {
     if (micMuted) { micMuted = false; drainStream(micBuf); bodyRelax(); setLed(0, 0, 60); }
   }

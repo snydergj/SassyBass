@@ -77,8 +77,99 @@ int servoAngleToUs(float deg) {
 bool servoAngle(int ch, float deg) { return servoPulse(ch, servoAngleToUs(deg)); }
 void servoLimp(int ch) { servoPulse(ch, 0); }
 
+// ---------------------------------------------------------------- animation
+// Head and tail servos are eased by a small task (so delays in loop() don't
+// freeze them) and go limp once they're back at rest, so they don't hum.
+struct ServoPart {
+  int ch = -1;
+  float rest = 90, out = 90;     // calibrated angles (web page "Servo setup")
+  float cur = -1, target = -1;   // degrees; cur < 0 = position unknown
+  float speed = 4;               // degrees per 20 ms step
+  uint32_t backAt = 0;           // flick: return to rest at this time
+  uint32_t limpAt = 0;           // go limp at this time (only when at rest)
+  bool powered = false;
+};
+ServoPart svHead, svTail;
+volatile bool servoAnimOk = false;      // board found + head/tail calibrated
+SemaphoreHandle_t servoLock = nullptr;
+
+void servoLoadCfg() {                   // loop() context: copy settings for the task
+  JsonObject c = servoCfg();
+  auto load = [&](ServoPart &p, const char *k) {
+    p.ch = c[k]["ch"] | -1; p.rest = c[k]["rest"] | 90.0f; p.out = c[k]["out"] | 90.0f;
+  };
+  if (servoLock) xSemaphoreTake(servoLock, portMAX_DELAY);
+  load(svHead, "head"); load(svTail, "tail");
+  servoAnimOk = pcaOk && svHead.ch >= 0 && svTail.ch >= 0 && (svHead.rest != svHead.out || svTail.rest != svTail.out);
+  if (servoLock) xSemaphoreGive(servoLock);
+}
+
+static void svSet(ServoPart &p, float deg, float speed, uint32_t backAfterMs = 0) {
+  if (p.ch < 0) return;
+  xSemaphoreTake(servoLock, portMAX_DELAY);
+  p.target = deg; p.speed = speed; p.limpAt = 0;
+  p.backAt = backAfterMs ? millis() + backAfterMs : 0;
+  xSemaphoreGive(servoLock);
+}
+
+// Degrees per 20 ms: head ~0.3 s for its full swing, tail snappier
+void servoHeadOut()  { svSet(svHead, svHead.out,  fabsf(svHead.out - svHead.rest) / 15 + 1); }
+void servoHeadIn()   { svSet(svHead, svHead.rest, fabsf(svHead.out - svHead.rest) / 18 + 1); }
+void servoTailOut()  { svSet(svTail, svTail.out,  fabsf(svTail.out - svTail.rest) / 7 + 1); }
+void servoTailIn()   { svSet(svTail, svTail.rest, fabsf(svTail.out - svTail.rest) / 9 + 1); }
+void servoTailFlick(uint32_t holdMs = 120) { svSet(svTail, svTail.out, fabsf(svTail.out - svTail.rest) / 7 + 1, holdMs + 150); }
+void servoRelax()    { servoHeadIn(); servoTailIn(); }
+extern bool motorsOn;
+
+static void servoStep(ServoPart &p, uint32_t now) {
+  if (p.ch < 0 || p.target < 0) return;
+  if (p.backAt && now >= p.backAt) { p.backAt = 0; p.target = p.rest; }
+  if (p.cur < 0) {                      // position unknown (boot): go straight there
+    p.cur = p.target;
+    if (motorsOn) servoAngle(p.ch, p.cur);
+    p.powered = true;
+    if (p.target == p.rest) p.limpAt = now + 600;
+  } else if (p.cur != p.target) {
+    float d = p.target - p.cur;
+    p.cur = fabsf(d) <= p.speed ? p.target : p.cur + (d > 0 ? p.speed : -p.speed);
+    if (motorsOn) servoAngle(p.ch, p.cur);
+    p.powered = true;
+    if (p.cur == p.target && p.target == p.rest) p.limpAt = now + 350;   // let it settle, then relax
+  } else if (p.powered && p.limpAt && now >= p.limpAt) {
+    servoLimp(p.ch);                    // resting: no signal = no hum
+    p.powered = false; p.limpAt = 0;
+  }
+}
+
+static void servoTask(void *) {
+  for (;;) {
+    if (servoAnimOk) {
+      uint32_t now = millis();
+      xSemaphoreTake(servoLock, portMAX_DELAY);
+      servoStep(svHead, now);
+      servoStep(svTail, now);
+      xSemaphoreGive(servoLock);
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
+void servoStartTask() {
+  if (!servoLock) servoLock = xSemaphoreCreateMutex();
+  servoLoadCfg();
+  static bool started = false;
+  if (!started) { started = true; xTaskCreatePinnedToCore(servoTask, "servo", 3072, NULL, 2, NULL, 1); }
+  if (servoAnimOk) {
+    Log.printf("[servo] animating head (ch %d, %g-%g) and tail (ch %d, %g-%g)\n", svHead.ch, svHead.rest, svHead.out,
+               svTail.ch, svTail.rest, svTail.out);
+    svHead.cur = svTail.cur = -1;
+    servoRelax();                       // park both at rest, then they go limp
+  }
+}
+
 void servoStateJson(JsonObject o) {
   o["ok"] = pcaOk;
+  o["animating"] = (bool)servoAnimOk;
   o["cfg"] = servoCfg();
 }
 
@@ -108,6 +199,7 @@ void servoRegisterWeb(WebServer &web) {
     }
     if (!savePersonas()) { web.send(507, "text/plain", "Couldn't save: Billy's storage is full"); return; }
     servoBegin();
+    servoLoadCfg();
     web.send(200, "text/plain", pcaOk ? "ok" : "saved, but no servo board found at that address");
   });
 }

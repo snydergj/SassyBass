@@ -658,6 +658,27 @@ bool saidGoodbye(String t) {
          t.startsWith("bye") || t.indexOf(" bye") >= 0;
 }
 
+// Opening line when someone says the wake word. A different angle each time so
+// Billy doesn't open every chat the same way ("why'd you wake me up so early?").
+String wakeGreeting() {
+  static const char *const angles[] = {
+    "ask what's on their mind",
+    "act like you were in the middle of something important and they caught you",
+    "greet them like an old friend you're glad to see",
+    "make a quick joke, then ask what they need",
+    "say hi with a little playful attitude",
+    "ask how their day is going",
+    "announce yourself with a bit of flair",
+    "keep it short and casual, like you've been waiting to chat",
+  };
+  static int last = -1;
+  int n = sizeof(angles) / sizeof(angles[0]), i;
+  do { i = esp_random() % n; } while (i == last && n > 1);
+  last = i;
+  return String("(Someone wants to talk to you. Greet them in one short sentence, in character: ") + angles[i] +
+         ". Don't mention being woken up, sleeping, or how early or late it is unless it really is the middle of the night.)";
+}
+
 void onWsMessage(char *msg, size_t len) {
   lastServerMsg = millis();
   if (findKey(msg, "setupComplete")) {
@@ -675,7 +696,7 @@ void onWsMessage(char *msg, size_t len) {
 #endif
       ws.sendText("{\"realtimeInput\":{\"text\":\"" + jsonEscape(pendingGreeting.c_str()) + "\"}}");
     } else  // Billy speaks first so you know he's awake (no need to say "Hey Billy").
-      ws.sendText("{\"realtimeInput\":{\"text\":\"(Someone just woke you up. Greet them in one short, sassy sentence.)\"}}");
+      ws.sendText("{\"realtimeInput\":{\"text\":\"" + jsonEscape(wakeGreeting().c_str()) + "\"}}");
     pendingGreeting = ""; pendingSnapshot = false;
     resuming = false;
     return;

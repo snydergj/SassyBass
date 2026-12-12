@@ -78,7 +78,9 @@ pre{background:#071510;padding:10px;border-radius:8px;white-space:pre-wrap;font-
   <label>Name</label><input id="pname">
   <label>Voice</label><select id="pvoice"></select>
   <div class="hint">Listen to every voice in Google AI Studio's Stream page.</div>
-  <label>Voice, accent &amp; style</label><textarea id="pinstr" placeholder="e.g. Thick Cajun accent, slow and sly. Loves crawfish."></textarea></div>
+  <label>Voice, accent &amp; style</label><textarea id="pinstr" placeholder="e.g. Thick Cajun accent, slow and sly. Loves crawfish."></textarea>
+  <div id="pcamwrap" style="display:none"><label>When the camera spots someone (optional)</label><textarea id="pcamgreet" rows="2" placeholder="e.g. You're the security system and you just caught an intruder. Sound the alarm!"></textarea>
+  <div class="hint">Replaces the normal camera greeting while this persona is active.</div></div></div>
  <div class="card"><h2>Personality</h2><div id="traits"></div></div>
  <div class="card" id="bscard"><h2>Backstory</h2>
 <div id="bsfields"></div></div>
@@ -271,8 +273,8 @@ function renderSel(id){if(firstLoad){firstLoad=false;const a=S.personas.find(p=>
  const ps=S.personas.filter(p=>ptype(p)==G);const opt=p=>`<option value="${p.id}">${p.name}${p.id==S.active?" ★ active":""}</option>`;
  $("#psel").innerHTML=ps.map(opt).join("");if(!ps.find(p=>p.id==id))id=(ps.find(p=>p.id==S.active)||ps[0]||{}).id;
  if(!id){cur=null;$("#pname").value="";return}$("#psel").value=id;show(id)}
-function show(id){cur=id;const p=S.personas.find(x=>x.id==id);if(!p)return;$("#pname").value=p.name||"";$("#pvoice").value=p.voice||"Algenib";$("#pinstr").value=p.instructions||"";const t=p.traits||{};TRAITS.forEach(k=>{const e=$("#t_"+k);e.value=t[k]??50;e.nextElementSibling.textContent=e.value});const b=p.backstory||{};BS[G].forEach(f=>$("#b_"+f[0]).value=b[f[0]]||"")}
-function collect(){const t={};TRAITS.forEach(k=>t[k]=+$("#t_"+k).value);const b={};BS[G].forEach(f=>b[f[0]]=$("#b_"+f[0]).value);return{id:cur,type:G,name:$("#pname").value.trim()||GROUP_NEW[G][0],voice:$("#pvoice").value,instructions:$("#pinstr").value,traits:t,backstory:b}}
+function show(id){cur=id;const p=S.personas.find(x=>x.id==id);if(!p)return;$("#pname").value=p.name||"";$("#pvoice").value=p.voice||"Algenib";$("#pinstr").value=p.instructions||"";$("#pcamgreet").value=p.camgreet||"";$("#pcamwrap").style.display=S.cam?"":"none";const t=p.traits||{};TRAITS.forEach(k=>{const e=$("#t_"+k);e.value=t[k]??50;e.nextElementSibling.textContent=e.value});const b=p.backstory||{};BS[G].forEach(f=>$("#b_"+f[0]).value=b[f[0]]||"")}
+function collect(){const t={};TRAITS.forEach(k=>t[k]=+$("#t_"+k).value);const b={};BS[G].forEach(f=>b[f[0]]=$("#b_"+f[0]).value);return{id:cur,type:G,name:$("#pname").value.trim()||GROUP_NEW[G][0],voice:$("#pvoice").value,instructions:$("#pinstr").value,camgreet:$("#pcamgreet").value,traits:t,backstory:b}}
 $("#psel").onchange=e=>show(e.target.value);
 $("#psave").onclick=async()=>{const r=await api("/api/persona",collect());cur=r.id;await load();toast("Saved")};
 $("#mkactive").onclick=async()=>{await api("/api/persona",collect());await api("/api/active",{id:cur});await load();toast("Billy will use this persona")};
@@ -367,6 +369,7 @@ void registerWebApi() {
     p["type"] = (ty == "assistant" || ty == "pilot") ? ty : String("fish");
     p["voice"] = (in["voice"] | "Algenib");
     p["instructions"] = (in["instructions"] | "");
+    p["camgreet"] = (in["camgreet"] | "");
     JsonObject t = p["traits"].to<JsonObject>();
     for (int i = 0; i < NUM_TRAITS; i++) t[TRAITS[i]] = constrain((int)(in["traits"][TRAITS[i]] | 50), 0, 100);
     JsonObject b = p["backstory"].to<JsonObject>();

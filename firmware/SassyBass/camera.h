@@ -622,6 +622,13 @@ static String camPersonNotes(const char *name) {
 String camGreeting(const char *what, bool snapshot) {
   String w = strcmp(what, "face") == 0 ? "person" : what;
   String who = (millis() - camSeenAt < 6000 && camSeenName[0]) ? String(camSeenName) : String("");
+  String custom = activePersona()["camgreet"] | "";      // persona-specific camera greeting (e.g. "burglar alarm")
+  custom.trim();
+  if (custom.length()) {
+    String s = "(Your camera just spotted a " + w + (who.length() ? " - it's " + who : String("")) + ". " + custom;
+    if (snapshot) s += " You can use what you see in the picture.";
+    return s + ")";
+  }
   String s = "(Your camera just spotted ";
   if (who.length()) {
     s += who + " - you recognise them";
